@@ -325,13 +325,8 @@ if (savedTheme === "light" || savedTheme === "dark") {
 
 /* ---------- Shorts channels ---------- */
 
-/*
-  Paste a YouTube Data API v3 key here to load logo, name, description
-  and subscriber count automatically. Create one in Google Cloud Console:
-  APIs & Services → Library → YouTube Data API v3 → Credentials → API key.
-  Without a key you can still add channels by typing the name yourself.
-*/
-const YOUTUBE_API_KEY = "AIzaSyBGfa1MAetMqPWFjyJ2pffGl1W0V_PlByA";
+const YOUTUBE_API_PROXY_URL =
+  "https://rs-youtube-proxy.aoldadaniel.workers.dev/channels";
 
 const LEVELS = [
   { id: "easy", label: "Easy", color: "#34d399" },
@@ -403,28 +398,18 @@ function parseShortsUrl(url) {
 }
 
 async function fetchChannelInfo(ref) {
-  if (!YOUTUBE_API_KEY) throw new Error("NO_KEY");
+  if (YOUTUBE_API_PROXY_URL.includes("YOUR-WORKER-SUBDOMAIN")) {
+    throw new Error("PROXY_NOT_CONFIGURED");
+  }
 
-  const params = new URLSearchParams({ part: "snippet,statistics", key: YOUTUBE_API_KEY });
-  if (ref.handle) params.set("forHandle", ref.handle);
-  else params.set("id", ref.channelId);
+  const url = new URL(YOUTUBE_API_PROXY_URL);
+  if (ref.handle) url.searchParams.set("handle", ref.handle);
+  else url.searchParams.set("id", ref.channelId);
 
-  const response = await fetch(`https://www.googleapis.com/youtube/v3/channels?${params}`);
+  const response = await fetch(url);
   if (!response.ok) throw new Error("API_ERROR");
 
-  const data = await response.json();
-  const item = data.items && data.items[0];
-  if (!item) throw new Error("NOT_FOUND");
-
-  const thumbs = item.snippet.thumbnails;
-  const hidden = item.statistics.hiddenSubscriberCount;
-
-  return {
-    name: item.snippet.title,
-    description: item.snippet.description,
-    logo: (thumbs.medium || thumbs.default).url,
-    subscribers: hidden ? null : Number(item.statistics.subscriberCount),
-  };
+  return response.json();
 }
 
 function channelCard(channel) {
@@ -544,8 +529,8 @@ channelForm.addEventListener("submit", async (event) => {
       saveBtn.disabled = false;
       saveBtn.textContent = "Add channel";
       showFormError(
-        error.message === "NO_KEY"
-          ? "Add your YouTube API key in script.js, or type the channel name yourself."
+        error.message === "PROXY_NOT_CONFIGURED"
+          ? "YouTube lookup is not configured yet. Type the channel details yourself."
           : "Could not load this channel. Check the link, or type the name yourself."
       );
       return;
