@@ -23,6 +23,7 @@ const icons = {
 /* ---------- Navigation structure ---------- */
 const sections = [
   {
+    id: "dashboard",
     label: "Dashboard",
     items: [
       { name: "Watching", icon: "eye", page: "watching" },
@@ -32,6 +33,7 @@ const sections = [
     ],
   },
   {
+    id: "library",
     label: "Library",
     items: [
       { name: "New Releases", icon: "sparkles", page: "new-releases" },
@@ -46,6 +48,7 @@ const sections = [
     ],
   },
   {
+    id: "other",
     label: "Other",
     items: [
       { name: "History", icon: "clock", page: "history" },
@@ -55,6 +58,75 @@ const sections = [
     ],
   },
 ];
+
+const API_BASE_URL = "https://rs-youtube-proxy.aoldadaniel.workers.dev/api";
+const AUTH_TOKEN_KEY = "rs-auth-token";
+const DEFAULT_NAV_ORDER = Object.fromEntries(
+  sections.map((section) => [section.id, section.items.map((item) => item.page)])
+);
+DEFAULT_NAV_ORDER.sections = sections.map((section) => section.id);
+
+let navOrder = JSON.parse(JSON.stringify(DEFAULT_NAV_ORDER));
+let navEditMode = false;
+let currentUser = null;
+let sharedChannels = [];
+let sharedLoadError = "";
+let deferredAuthAction = null;
+
+function getAuthToken() {
+  try {
+    return sessionStorage.getItem(AUTH_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function setAuthToken(token) {
+  try {
+    if (token) sessionStorage.setItem(AUTH_TOKEN_KEY, token);
+    else sessionStorage.removeItem(AUTH_TOKEN_KEY);
+  } catch {
+    throw new Error("This browser cannot store a sign-in session.");
+  }
+}
+
+async function apiRequest(path, options = {}) {
+  const headers = { "Content-Type": "application/json", ...options.headers };
+  const token = getAuthToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  let response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...options,
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    });
+  } catch (error) {
+    throw new Error("Could not connect to the shared site storage.", { cause: error });
+  }
+
+  let data = null;
+  if (response.status !== 204) {
+    try {
+      data = await response.json();
+    } catch (error) {
+      throw new Error("The shared storage returned an invalid response.", { cause: error });
+    }
+  }
+  if (!response.ok) throw new Error(data?.error || `Request failed (${response.status}).`);
+  return data;
+}
+
+function setSidebarStatus(message) {
+  document.getElementById("sidebarStatus").textContent = message;
+}
+
+function visibleChannels() {
+  const localChannels = loadLocalChannels();
+  const sharedUrls = new Set(sharedChannels.map((channel) => channel.url));
+  return [...sharedChannels, ...localChannels.filter((channel) => !sharedUrls.has(channel.url))];
+}
 
 /* ---------- Placeholder content helpers ---------- */
 function makeItems(prefix, count, meta) {
@@ -165,18 +237,26 @@ const pages = {
     ${cardGrid(makeItems("Video", 8, (i) => `${(i + 1) * 3} min`))}`,
 
   shorts: () => {
-    const channels = loadChannels();
+    const channels = visibleChannels();
     const body = channels.length
       ? `<div class="channel-grid">${channels.map(channelCard).join("")}</div>`
       : `<p class="placeholder-text">No channels yet. Click + to add your first Shorts channel.</p>`;
+    const localNotice = !currentUser && loadLocalChannels().length
+      ? `<p class="sync-notice">Your saved channels are still on this browser. Sign in to sync them to the shared collection.</p>`
+      : "";
+    const loadNotice = sharedLoadError
+      ? `<p class="sync-notice">${escapeHtml(sharedLoadError)}</p>`
+      : "";
     return `
       <div class="page-header page-header-row">
         <div>
           <h1>Shorts</h1>
-          <p>Your collection of Shorts channels.</p>
+          <p>Your shared collection of Shorts channels.</p>
         </div>
         <button class="add-btn" id="addChannelBtn" aria-label="Add channel" title="Add channel">+</button>
       </div>
+      ${localNotice}
+      ${loadNotice}
       ${body}`;
   },
 
@@ -231,27 +311,67 @@ content.addEventListener("click", (event) => {
 
   const remove = event.target.closest("[data-remove]");
   if (remove) {
-    saveChannels(loadChannels().filter((c) => c.id !== remove.dataset.remove));
-    renderPage();
+    void removeChannel(remove.dataset.remove);
   }
 });
 
 /* ---------- Navigation builder ---------- */
+function orderedItems(section) {
+  const order = navOrder[section.id] || [];
+  return [...section.items].sort((a, b) => {
+    const aIndex = order.indexOf(a.page);
+    const bIndex = order.indexOf(b.page);
+    return (aIndex < 0 ? Number.MAX_SAFE_INTEGER : aIndex) -
+      (bIndex < 0 ? Number.MAX_SAFE_INTEGER : bIndex);
+  });
+}
+
 function buildNav() {
   const nav = document.getElementById("nav");
+  nav.replaceChildren();
+  nav.classList.toggle("editing", navEditMode);
 
-  sections.forEach((section) => {
+  const sectionOrder = navOrder.sections || DEFAULT_NAV_ORDER.sections;
+  const orderedSections = [...sections].sort(
+    (a, b) => sectionOrder.indexOf(a.id) - sectionOrder.indexOf(b.id)
+  );
+  orderedSections.forEach((section, sectionIndex) => {
     const wrapper = document.createElement("div");
+    wrapper.className = "nav-section";
 
+    const heading = document.createElement("div");
+    heading.className = "nav-section-heading";
     const label = document.createElement("p");
     label.className = "nav-section-label";
     label.textContent = section.label;
+    heading.appendChild(label);
+
+    if (navEditMode) {
+      const controls = document.createElement("span");
+      controls.className = "nav-move-controls";
+
+      for (const [direction, labelText] of [["up", "↑"], ["down", "↓"]]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "nav-move-button";
+        button.dataset.moveSection = direction;
+        button.dataset.section = section.id;
+        button.disabled = direction === "up" ? sectionIndex === 0 : sectionIndex === orderedSections.length - 1;
+        button.setAttribute("aria-label", `${direction === "up" ? "Move up" : "Move down"} ${section.label} section`);
+        button.textContent = labelText;
+        controls.appendChild(button);
+      }
+
+      heading.appendChild(controls);
+    }
 
     const list = document.createElement("ul");
     list.className = "nav-list";
 
-    section.items.forEach((item) => {
+    const items = orderedItems(section);
+    items.forEach((item, index) => {
       const li = document.createElement("li");
+      li.className = "nav-item";
       const link = document.createElement("a");
       link.href = `#${item.page}`;
       link.className = "nav-link";
@@ -264,14 +384,118 @@ function buildNav() {
         "</span>";
 
       li.appendChild(link);
+      if (navEditMode) {
+        const controls = document.createElement("span");
+        controls.className = "nav-move-controls";
+
+        for (const [direction, label] of [["up", "↑"], ["down", "↓"]]) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "nav-move-button";
+          button.dataset.move = direction;
+          button.dataset.page = item.page;
+          button.dataset.section = section.id;
+          button.disabled = direction === "up" ? index === 0 : index === items.length - 1;
+          button.setAttribute("aria-label", `${direction === "up" ? "Move up" : "Move down"} ${item.name}`);
+          button.textContent = label;
+          controls.appendChild(button);
+        }
+
+        li.appendChild(controls);
+      }
       list.appendChild(li);
     });
 
-    wrapper.appendChild(label);
+    wrapper.appendChild(heading);
     wrapper.appendChild(list);
     nav.appendChild(wrapper);
   });
 }
+
+document.getElementById("nav").addEventListener("click", (event) => {
+  const sectionButton = event.target.closest("[data-move-section]");
+  if (sectionButton) {
+    void moveNavigationSection(sectionButton.dataset.section, sectionButton.dataset.moveSection);
+    return;
+  }
+  const button = event.target.closest("[data-move]");
+  if (button) void moveNavigationItem(button.dataset.section, button.dataset.page, button.dataset.move);
+});
+
+async function moveNavigationSection(sectionId, direction) {
+  if (!currentUser) {
+    deferredAuthAction = "edit-menu";
+    openAuthModal("login");
+    setSidebarStatus("Sign in to edit the shared menu.");
+    return;
+  }
+
+  const sectionOrder = navOrder.sections;
+  const currentIndex = sectionOrder.indexOf(sectionId);
+  const nextIndex = currentIndex + (direction === "up" ? -1 : 1);
+  if (currentIndex < 0 || nextIndex < 0 || nextIndex >= sectionOrder.length) return;
+
+  const oldOrder = JSON.parse(JSON.stringify(navOrder));
+  [sectionOrder[currentIndex], sectionOrder[nextIndex]] =
+    [sectionOrder[nextIndex], sectionOrder[currentIndex]];
+  buildNav();
+
+  try {
+    navOrder = await apiRequest("/navigation", {
+      method: "PUT",
+      body: { order: navOrder },
+    });
+    setSidebarStatus("Menu order saved for both accounts.");
+  } catch (error) {
+    navOrder = oldOrder;
+    buildNav();
+    setSidebarStatus(error.message);
+  }
+}
+
+async function moveNavigationItem(sectionId, page, direction) {
+  if (!currentUser) {
+    deferredAuthAction = "edit-menu";
+    openAuthModal("login");
+    setSidebarStatus("Sign in to edit the shared menu.");
+    return;
+  }
+
+  const sectionOrder = navOrder[sectionId];
+  const currentIndex = sectionOrder.indexOf(page);
+  const nextIndex = currentIndex + (direction === "up" ? -1 : 1);
+  if (currentIndex < 0 || nextIndex < 0 || nextIndex >= sectionOrder.length) return;
+
+  const oldOrder = JSON.parse(JSON.stringify(navOrder));
+  [sectionOrder[currentIndex], sectionOrder[nextIndex]] =
+    [sectionOrder[nextIndex], sectionOrder[currentIndex]];
+  buildNav();
+
+  try {
+    navOrder = await apiRequest("/navigation", {
+      method: "PUT",
+      body: { order: navOrder },
+    });
+    setSidebarStatus("Menu order saved for both accounts.");
+  } catch (error) {
+    navOrder = oldOrder;
+    buildNav();
+    setSidebarStatus(error.message);
+  }
+}
+
+document.getElementById("navEditButton").addEventListener("click", () => {
+  if (!currentUser) {
+    deferredAuthAction = "edit-menu";
+    openAuthModal("login");
+    setSidebarStatus("Sign in to edit the shared menu.");
+    return;
+  }
+
+  navEditMode = !navEditMode;
+  document.getElementById("navEditButton").textContent = navEditMode ? "Done" : "Edit";
+  buildNav();
+});
 
 /* ---------- Mobile menu ---------- */
 const sidebar = document.getElementById("sidebar");
@@ -352,20 +576,74 @@ const STORAGE_KEY = "rs-shorts-channels";
 let selectedLevel = "easy";
 let selectedTags = new Set();
 
-function loadChannels() {
+function loadLocalChannels() {
   try {
     return JSON.parse(localStorage.getItem(STORAGE_KEY)) || [];
-  } catch (e) {
+  } catch {
     return [];
   }
 }
 
-function saveChannels(list) {
+function saveLocalChannels(list) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
-  } catch (e) {
-    /* storage unavailable: changes last for this session only */
+  } catch {
+    setSidebarStatus("This browser could not save the local migration copy.");
   }
+}
+
+function validMenuOrder(order) {
+  return order &&
+    typeof order === "object" &&
+    Object.keys(order).length === Object.keys(DEFAULT_NAV_ORDER).length &&
+    Object.keys(DEFAULT_NAV_ORDER).every((sectionId) =>
+      Array.isArray(order[sectionId]) &&
+      order[sectionId].length === DEFAULT_NAV_ORDER[sectionId].length &&
+      new Set(order[sectionId]).size === DEFAULT_NAV_ORDER[sectionId].length &&
+      DEFAULT_NAV_ORDER[sectionId].every((page) => order[sectionId].includes(page))
+    );
+}
+
+async function refreshPublicData() {
+  try {
+    const [channels, order] = await Promise.all([
+      apiRequest("/shorts"),
+      apiRequest("/navigation"),
+    ]);
+    sharedChannels = channels;
+    if (validMenuOrder(order)) navOrder = order;
+    sharedLoadError = "";
+  } catch (error) {
+    sharedLoadError = `Shared collection could not be loaded: ${error.message}`;
+  }
+  buildNav();
+  renderPage();
+}
+
+async function migrateLocalChannels() {
+  const localChannels = loadLocalChannels();
+  if (!localChannels.length) return;
+
+  await apiRequest("/shorts/import", {
+    method: "POST",
+    body: { channels: localChannels },
+  });
+  localStorage.removeItem(STORAGE_KEY);
+}
+
+async function initializeSharedData() {
+  const token = getAuthToken();
+  if (token) {
+    try {
+      currentUser = (await apiRequest("/auth/me")).user;
+    } catch {
+      setAuthToken(null);
+      currentUser = null;
+    }
+  }
+
+  updateAuthButton();
+  await refreshPublicData();
 }
 
 function escapeHtml(value) {
@@ -422,6 +700,9 @@ function channelCard(channel) {
   const media = channel.logo
     ? `<img src="${escapeHtml(channel.logo)}" alt="${escapeHtml(channel.name)} logo" width="160" height="160" />`
     : `<span class="logo-fallback">${escapeHtml((channel.name || "?").charAt(0).toUpperCase())}</span>`;
+  const removeButton = currentUser
+    ? `<button class="remove-btn" data-remove="${escapeHtml(channel.id)}">Remove</button>`
+    : "";
 
   return `
     <article class="channel-card">
@@ -436,7 +717,7 @@ function channelCard(channel) {
       <div class="channel-info">
         <a class="channel-name" href="${escapeHtml(channel.url)}" target="_blank" rel="noopener">${escapeHtml(channel.name)}</a>
         <p class="channel-desc">${escapeHtml(channel.description)}</p>
-        <button class="remove-btn" data-remove="${channel.id}">Remove</button>
+        ${removeButton}
       </div>
     </article>`;
 }
@@ -459,6 +740,12 @@ function renderChipGroups() {
 }
 
 function openChannelModal() {
+  if (!currentUser) {
+    deferredAuthAction = "add-channel";
+    openAuthModal("login");
+    return;
+  }
+
   channelForm.reset();
   selectedLevel = "easy";
   selectedTags = new Set();
@@ -475,6 +762,145 @@ function closeChannelModal() {
 function showFormError(message) {
   formError.textContent = message;
   formError.hidden = false;
+}
+
+const authModal = document.getElementById("authModal");
+const authForm = document.getElementById("authForm");
+const authTitle = document.getElementById("authTitle");
+const authError = document.getElementById("authError");
+const authSubmit = document.getElementById("authSubmit");
+const authModeButton = document.getElementById("authModeButton");
+const setupCodeField = document.getElementById("setupCodeField");
+let authMode = "login";
+
+function updateAuthMode() {
+  const registering = authMode === "register";
+  authTitle.textContent = registering ? "Create account" : "Sign in";
+  authSubmit.textContent = registering ? "Create account" : "Sign in";
+  authModeButton.textContent = registering ? "I already have an account" : "Create account";
+  setupCodeField.hidden = !registering;
+  authForm.elements.setupCode.required = registering;
+  authForm.elements.password.autocomplete = registering ? "new-password" : "current-password";
+}
+
+function openAuthModal(mode = "login") {
+  authMode = mode;
+  authError.hidden = true;
+  authForm.reset();
+  updateAuthMode();
+  authModal.hidden = false;
+  authForm.elements.email.focus();
+}
+
+function closeAuthModal() {
+  authModal.hidden = true;
+}
+
+function updateAuthButton() {
+  const button = document.getElementById("authButton");
+  button.textContent = currentUser ? "Sign out" : "Sign in";
+  button.title = currentUser ? `Signed in as ${currentUser.email}` : "Sign in to edit shared data";
+}
+
+async function removeChannel(id) {
+  const localChannels = loadLocalChannels();
+  if (localChannels.some((channel) => channel.id === id)) {
+    saveLocalChannels(localChannels.filter((channel) => channel.id !== id));
+    renderPage();
+    return;
+  }
+  if (!currentUser) {
+    deferredAuthAction = null;
+    openAuthModal("login");
+    return;
+  }
+
+  try {
+    await apiRequest(`/shorts/${encodeURIComponent(id)}`, { method: "DELETE" });
+    sharedChannels = sharedChannels.filter((channel) => channel.id !== id);
+    renderPage();
+  } catch (error) {
+    setSidebarStatus(error.message);
+  }
+}
+
+document.getElementById("authButton").addEventListener("click", () => {
+  if (currentUser) void handleLogout();
+  else openAuthModal("login");
+});
+
+authModeButton.addEventListener("click", () => {
+  authMode = authMode === "login" ? "register" : "login";
+  authError.hidden = true;
+  updateAuthMode();
+});
+
+authModal.addEventListener("click", (event) => {
+  if (event.target.closest("[data-auth-close]")) closeAuthModal();
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    if (!channelModal.hidden) closeChannelModal();
+    if (!authModal.hidden) closeAuthModal();
+  }
+});
+
+authForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  authError.hidden = true;
+  authSubmit.disabled = true;
+
+  const formData = new FormData(authForm);
+  const body = {
+    email: String(formData.get("email") || "").trim(),
+    password: String(formData.get("password") || ""),
+  };
+  if (authMode === "register") body.setupCode = String(formData.get("setupCode") || "");
+
+  try {
+    const result = await apiRequest(`/auth/${authMode}`, { method: "POST", body });
+    setAuthToken(result.token);
+    currentUser = result.user;
+    closeAuthModal();
+    updateAuthButton();
+
+    try {
+      await migrateLocalChannels();
+    } catch (error) {
+      setSidebarStatus(`Signed in, but channel sync failed: ${error.message}`);
+    }
+
+    await refreshPublicData();
+    if (deferredAuthAction === "edit-menu") {
+      navEditMode = true;
+      document.getElementById("navEditButton").textContent = "Done";
+      buildNav();
+    } else if (deferredAuthAction === "add-channel") {
+      openChannelModal();
+    }
+    deferredAuthAction = null;
+  } catch (error) {
+    authError.textContent = error.message;
+    authError.hidden = false;
+  } finally {
+    authSubmit.disabled = false;
+  }
+});
+
+async function handleLogout() {
+  try {
+    await apiRequest("/auth/logout", { method: "POST" });
+  } catch (error) {
+    setSidebarStatus(`Signed out locally; server session could not be revoked: ${error.message}`);
+  }
+  setAuthToken(null);
+  currentUser = null;
+  navEditMode = false;
+  document.getElementById("navEditButton").textContent = "Edit";
+  updateAuthButton();
+  buildNav();
+  renderPage();
 }
 
 channelModal.addEventListener("click", (event) => {
@@ -499,13 +925,15 @@ channelModal.addEventListener("click", (event) => {
   }
 });
 
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !channelModal.hidden) closeChannelModal();
-});
-
 channelForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   formError.hidden = true;
+  if (!currentUser) {
+    deferredAuthAction = "add-channel";
+    closeChannelModal();
+    openAuthModal("login");
+    return;
+  }
 
   const data = new FormData(channelForm);
   const url = String(data.get("url") || "").trim();
@@ -538,7 +966,6 @@ channelForm.addEventListener("submit", async (event) => {
   }
 
   const channel = {
-    id: Date.now().toString(),
     url,
     name: typedName || info.name,
     description: String(data.get("description") || "").trim() || info.description,
@@ -548,18 +975,25 @@ channelForm.addEventListener("submit", async (event) => {
     tags: [...selectedTags],
   };
 
-  const list = loadChannels();
-  list.unshift(channel);
-  saveChannels(list);
-
-  saveBtn.disabled = false;
-  saveBtn.textContent = "Add channel";
-  closeChannelModal();
-
-  if (window.location.hash === "#shorts") renderPage();
+  try {
+    const savedChannel = await apiRequest("/shorts", {
+      method: "POST",
+      body: channel,
+    });
+    sharedChannels.unshift(savedChannel);
+    closeChannelModal();
+    renderPage();
+  } catch (error) {
+    showFormError(error.message);
+  } finally {
+    saveBtn.disabled = false;
+    saveBtn.textContent = "Add channel";
+  }
 });
 
 /* ---------- Init ---------- */
 buildNav();
+updateAuthButton();
 window.addEventListener("hashchange", renderPage);
 renderPage();
+void initializeSharedData();

@@ -34,6 +34,11 @@
     </div>
 
     <nav class="nav" id="nav" aria-label="Main navigation"></nav>
+    <div class="sidebar-footer">
+      <button type="button" class="sidebar-action" id="navEditButton">Edit</button>
+      <button type="button" class="sidebar-action" id="authButton">Sign in</button>
+      <p class="sidebar-status" id="sidebarStatus" aria-live="polite"></p>
+    </div>
   </aside>
 
   <div class="overlay" id="overlay"></div>
@@ -96,6 +101,40 @@
         <div class="modal-actions">
           <button type="button" class="btn ghost" data-close>Cancel</button>
           <button type="submit" class="btn primary" id="saveBtn">Add channel</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal" id="authModal" hidden>
+    <div class="modal-backdrop" data-auth-close></div>
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+      <div class="modal-head">
+        <h2 id="authTitle">Sign in</h2>
+        <button type="button" class="close-btn" data-auth-close aria-label="Close">&times;</button>
+      </div>
+
+      <form id="authForm" novalidate>
+        <label class="field">
+          <span>Email</span>
+          <input name="email" type="email" autocomplete="username" required />
+        </label>
+
+        <label class="field">
+          <span>Password</span>
+          <input name="password" type="password" autocomplete="current-password" minlength="12" required />
+        </label>
+
+        <label class="field" id="setupCodeField" hidden>
+          <span>One-time setup code</span>
+          <input name="setupCode" type="password" autocomplete="off" />
+        </label>
+
+        <p class="form-error" id="authError" hidden></p>
+
+        <div class="modal-actions auth-actions">
+          <button type="button" class="btn ghost" id="authModeButton">Create account</button>
+          <button type="submit" class="btn primary" id="authSubmit">Sign in</button>
         </div>
       </form>
     </div>
