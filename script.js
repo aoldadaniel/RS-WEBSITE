@@ -16,6 +16,8 @@ const icons = {
   captions: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M7 11h3M14 11h3M7 15h6M15 15h2"/>',
   book: '<path d="M2 4h7a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H2z"/><path d="M22 4h-7a3 3 0 0 0-3 3v13a2 2 0 0 1 2-2h8z"/>',
   cap: '<path d="M2 9l10-5 10 5-10 5z"/><path d="M6 11v5c0 1.5 2.7 3 6 3s6-1.5 6-3v-5"/>',
+  youtube: '<rect x="2" y="5" width="20" height="14" rx="4"/><path d="M10 9l5 3-5 3z"/>',
+  shorts: '<rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10.5 9.5v5l4-2.5z"/>',
 };
 
 /* ---------- Navigation structure ---------- */
@@ -39,6 +41,8 @@ const sections = [
       { name: "TV Shows", icon: "tv", page: "tv-shows" },
       { name: "Stand-ups", icon: "mic", page: "stand-ups" },
       { name: "Documentaries", icon: "clapperboard", page: "documentaries" },
+      { name: "YouTube", icon: "youtube", page: "youtube" },
+      { name: "Shorts", icon: "shorts", page: "shorts" },
     ],
   },
   {
@@ -156,6 +160,26 @@ const pages = {
     ${pageHeader("Documentaries", "Feature-length documentary films.")}
     ${cardGrid(makeItems("Documentary", 8, (i) => `${2018 + i} · ${80 + i * 4} min`))}`,
 
+  youtube: () => `
+    ${pageHeader("YouTube", "Videos from your YouTube library.")}
+    ${cardGrid(makeItems("Video", 8, (i) => `${(i + 1) * 3} min`))}`,
+
+  shorts: () => {
+    const channels = loadChannels();
+    const body = channels.length
+      ? `<div class="channel-grid">${channels.map(channelCard).join("")}</div>`
+      : `<p class="placeholder-text">No channels yet. Click + to add your first Shorts channel.</p>`;
+    return `
+      <div class="page-header page-header-row">
+        <div>
+          <h1>Shorts</h1>
+          <p>Your collection of Shorts channels.</p>
+        </div>
+        <button class="add-btn" id="addChannelBtn" aria-label="Add channel" title="Add channel">+</button>
+      </div>
+      ${body}`;
+  },
+
   history: () => `
     ${pageHeader("History", "Recently watched titles.")}
     ${listBlock(["Title 1 · Today, 20:14", "Title 2 · Yesterday, 22:40", "Title 3 · Dec 23, 19:05", "Title 4 · Dec 21, 21:30"])}`,
@@ -192,10 +216,24 @@ function renderPage() {
   window.scrollTo(0, 0);
 }
 
-/* Toggles inside settings page */
+/* Clicks inside the page: settings toggles, add channel, remove channel */
 content.addEventListener("click", (event) => {
   const toggle = event.target.closest("[data-toggle]");
-  if (toggle) toggle.classList.toggle("on");
+  if (toggle) {
+    toggle.classList.toggle("on");
+    return;
+  }
+
+  if (event.target.closest("#addChannelBtn")) {
+    openChannelModal();
+    return;
+  }
+
+  const remove = event.target.closest("[data-remove]");
+  if (remove) {
+    saveChannels(loadChannels().filter((c) => c.id !== remove.dataset.remove));
+    renderPage();
+  }
 });
 
 /* ---------- Navigation builder ---------- */
@@ -284,6 +322,257 @@ try {
 if (savedTheme === "light" || savedTheme === "dark") {
   applyTheme(savedTheme);
 }
+
+/* ---------- Shorts channels ---------- */
+
+/*
+  Paste a YouTube Data API v3 key here to load logo, name, description
+  and subscriber count automatically. Create one in Google Cloud Console:
+  APIs & Services → Library → YouTube Data API v3 → Credentials → API key.
+  Without a key you can still add channels by typing the name yourself.
+*/
+const YOUTUBE_API_KEY = "AIzaSyBGfa1MAetMqPWFjyJ2pffGl1W0V_PlByA";
+
+const LEVELS = [
+  { id: "easy", label: "Easy", color: "#34d399" },
+  { id: "medium", label: "Medium", color: "#facc15" },
+  { id: "hard", label: "Hard", color: "#f87171" },
+];
+
+const CHANNEL_TAGS = [
+  "Entertainment",
+  "News",
+  "Music",
+  "Gaming",
+  "Comedy",
+  "Education",
+  "Sports",
+  "Tech",
+  "Food",
+  "Travel",
+];
+
+const STORAGE_KEY = "rs-shorts-channels";
+
+let selectedLevel = "easy";
+let selectedTags = new Set();
+
+function loadChannels() {
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_KEY)) || [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveChannels(list) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+  } catch (e) {
+    /* storage unavailable: changes last for this session only */
+  }
+}
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(
+    /[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]
+  );
+}
+
+function formatCount(n) {
+  const units = [
+    { value: 1e9, suffix: "B" },
+    { value: 1e6, suffix: "M" },
+    { value: 1e3, suffix: "K" },
+  ];
+  const unit = units.find((u) => n >= u.value);
+  if (!unit) return String(n);
+  return (n / unit.value).toFixed(1).replace(/\.0$/, "") + unit.suffix;
+}
+
+/* Accepts https://www.youtube.com/@name/shorts or https://www.youtube.com/channel/ID/shorts */
+function parseShortsUrl(url) {
+  const match = url.match(
+    /^https?:\/\/(?:www\.|m\.)?youtube\.com\/(@[\w.-]+|channel\/[\w-]+)\/shorts\/?$/i
+  );
+  if (!match) return null;
+  const part = match[1];
+  if (part.startsWith("@")) return { handle: part };
+  return { channelId: part.split("/")[1] };
+}
+
+async function fetchChannelInfo(ref) {
+  if (!YOUTUBE_API_KEY) throw new Error("NO_KEY");
+
+  const params = new URLSearchParams({ part: "snippet,statistics", key: YOUTUBE_API_KEY });
+  if (ref.handle) params.set("forHandle", ref.handle);
+  else params.set("id", ref.channelId);
+
+  const response = await fetch(`https://www.googleapis.com/youtube/v3/channels?${params}`);
+  if (!response.ok) throw new Error("API_ERROR");
+
+  const data = await response.json();
+  const item = data.items && data.items[0];
+  if (!item) throw new Error("NOT_FOUND");
+
+  const thumbs = item.snippet.thumbnails;
+  const hidden = item.statistics.hiddenSubscriberCount;
+
+  return {
+    name: item.snippet.title,
+    description: item.snippet.description,
+    logo: (thumbs.medium || thumbs.default).url,
+    subscribers: hidden ? null : Number(item.statistics.subscriberCount),
+  };
+}
+
+function channelCard(channel) {
+  const level = LEVELS.find((l) => l.id === channel.level) || LEVELS[0];
+  const subsTag =
+    channel.subscribers != null
+      ? `<span class="tag">${formatCount(channel.subscribers)} subscribers</span>`
+      : "";
+  const categoryTags = (channel.tags || []).map((t) => `<span class="tag">${escapeHtml(t)}</span>`).join("");
+  const media = channel.logo
+    ? `<img src="${escapeHtml(channel.logo)}" alt="${escapeHtml(channel.name)} logo" width="160" height="160" />`
+    : `<span class="logo-fallback">${escapeHtml((channel.name || "?").charAt(0).toUpperCase())}</span>`;
+
+  return `
+    <article class="channel-card">
+      <div class="channel-media">
+        <div class="channel-tags">
+          <span class="tag tag-level" style="--chip-color:${level.color}">${level.label}</span>
+          ${subsTag}
+          ${categoryTags}
+        </div>
+        ${media}
+      </div>
+      <div class="channel-info">
+        <a class="channel-name" href="${escapeHtml(channel.url)}" target="_blank" rel="noopener">${escapeHtml(channel.name)}</a>
+        <p class="channel-desc">${escapeHtml(channel.description)}</p>
+        <button class="remove-btn" data-remove="${channel.id}">Remove</button>
+      </div>
+    </article>`;
+}
+
+/* Add-channel panel */
+const channelModal = document.getElementById("channelModal");
+const channelForm = document.getElementById("channelForm");
+const formError = document.getElementById("formError");
+const saveBtn = document.getElementById("saveBtn");
+
+function renderChipGroups() {
+  document.getElementById("levelGroup").innerHTML = LEVELS.map(
+    (l) =>
+      `<button type="button" class="chip level-chip ${l.id === selectedLevel ? "selected" : ""}" data-level="${l.id}" style="--chip-color:${l.color}">${l.label}</button>`
+  ).join("");
+
+  document.getElementById("tagGroup").innerHTML = CHANNEL_TAGS.map(
+    (t) => `<button type="button" class="chip ${selectedTags.has(t) ? "selected" : ""}" data-tag="${t}">${t}</button>`
+  ).join("");
+}
+
+function openChannelModal() {
+  channelForm.reset();
+  selectedLevel = "easy";
+  selectedTags = new Set();
+  formError.hidden = true;
+  renderChipGroups();
+  channelModal.hidden = false;
+  channelForm.querySelector('[name="url"]').focus();
+}
+
+function closeChannelModal() {
+  channelModal.hidden = true;
+}
+
+function showFormError(message) {
+  formError.textContent = message;
+  formError.hidden = false;
+}
+
+channelModal.addEventListener("click", (event) => {
+  if (event.target.closest("[data-close]")) {
+    closeChannelModal();
+    return;
+  }
+
+  const level = event.target.closest("[data-level]");
+  if (level) {
+    selectedLevel = level.dataset.level;
+    renderChipGroups();
+    return;
+  }
+
+  const tag = event.target.closest("[data-tag]");
+  if (tag) {
+    const name = tag.dataset.tag;
+    if (selectedTags.has(name)) selectedTags.delete(name);
+    else selectedTags.add(name);
+    renderChipGroups();
+  }
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !channelModal.hidden) closeChannelModal();
+});
+
+channelForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  formError.hidden = true;
+
+  const data = new FormData(channelForm);
+  const url = String(data.get("url") || "").trim();
+  const ref = parseShortsUrl(url);
+
+  if (!ref) {
+    showFormError("Use a YouTube channel link that ends with /shorts, for example https://www.youtube.com/@name/shorts");
+    return;
+  }
+
+  const typedName = String(data.get("name") || "").trim();
+  saveBtn.disabled = true;
+  saveBtn.textContent = "Loading...";
+
+  let info = { name: "", description: "", logo: "", subscribers: null };
+
+  try {
+    info = await fetchChannelInfo(ref);
+  } catch (error) {
+    if (!typedName) {
+      saveBtn.disabled = false;
+      saveBtn.textContent = "Add channel";
+      showFormError(
+        error.message === "NO_KEY"
+          ? "Add your YouTube API key in script.js, or type the channel name yourself."
+          : "Could not load this channel. Check the link, or type the name yourself."
+      );
+      return;
+    }
+  }
+
+  const channel = {
+    id: Date.now().toString(),
+    url,
+    name: typedName || info.name,
+    description: String(data.get("description") || "").trim() || info.description,
+    logo: String(data.get("logo") || "").trim() || info.logo,
+    subscribers: info.subscribers,
+    level: selectedLevel,
+    tags: [...selectedTags],
+  };
+
+  const list = loadChannels();
+  list.unshift(channel);
+  saveChannels(list);
+
+  saveBtn.disabled = false;
+  saveBtn.textContent = "Add channel";
+  closeChannelModal();
+
+  if (window.location.hash === "#shorts") renderPage();
+});
 
 /* ---------- Init ---------- */
 buildNav();

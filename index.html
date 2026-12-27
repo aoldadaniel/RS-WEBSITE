@@ -52,6 +52,55 @@
     <main class="content" id="content"></main>
   </div>
 
+  <div class="modal" id="channelModal" hidden>
+    <div class="modal-backdrop" data-close></div>
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-head">
+        <h2 id="modalTitle">Add Shorts channel</h2>
+        <button type="button" class="close-btn" data-close aria-label="Close">&times;</button>
+      </div>
+
+      <form id="channelForm" novalidate>
+        <label class="field">
+          <span>Shorts link (must end with /shorts)</span>
+          <input name="url" type="url" placeholder="https://www.youtube.com/@channelname/shorts" />
+        </label>
+
+        <label class="field">
+          <span>Channel name (optional, filled automatically)</span>
+          <input name="name" type="text" placeholder="Channel name" />
+        </label>
+
+        <label class="field">
+          <span>Description (optional, filled automatically)</span>
+          <input name="description" type="text" placeholder="What this channel is about" />
+        </label>
+
+        <label class="field">
+          <span>Logo URL (optional, used if auto-loading fails)</span>
+          <input name="logo" type="url" placeholder="https://..." />
+        </label>
+
+        <div class="field">
+          <span class="field-label">Level</span>
+          <div class="chip-group" id="levelGroup"></div>
+        </div>
+
+        <div class="field">
+          <span class="field-label">Tags</span>
+          <div class="chip-group" id="tagGroup"></div>
+        </div>
+
+        <p class="form-error" id="formError" hidden></p>
+
+        <div class="modal-actions">
+          <button type="button" class="btn ghost" data-close>Cancel</button>
+          <button type="submit" class="btn primary" id="saveBtn">Add channel</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <script src="script.js"></script>
 </body>
 </html>
