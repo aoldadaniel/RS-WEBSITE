@@ -1,9 +1,12 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="tokyo-night">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>RS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Comfortaa:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -15,6 +18,7 @@
 
   <aside class="sidebar" id="sidebar">
     <div class="logo-row">
+      <a href="#profile" class="profile-shortcut" id="profileShortcut" aria-label="Open profile"></a>
       <a href="#watching" class="logo" aria-label="Home">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M3 10.5 12 3l9 7.5" />
@@ -106,6 +110,24 @@
     </div>
   </div>
 
+  <div class="modal" id="editorModal" hidden>
+    <div class="modal-backdrop" data-editor-close></div>
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="editorTitle">
+      <div class="modal-head">
+        <h2 id="editorTitle">Edit</h2>
+        <button type="button" class="close-btn" data-editor-close aria-label="Close">&times;</button>
+      </div>
+      <form id="editorForm" novalidate>
+        <div id="editorFields" class="editor-fields"></div>
+        <p class="form-error" id="editorError" hidden></p>
+        <div class="modal-actions">
+          <button type="button" class="btn ghost" data-editor-close>Cancel</button>
+          <button type="submit" class="btn primary" id="editorSave">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div class="modal" id="authModal" hidden>
     <div class="modal-backdrop" data-auth-close></div>
     <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="authTitle">
@@ -140,6 +162,6 @@
     </div>
   </div>
 
-  <script src="script.js"></script>
+  <script type="module" src="script.js"></script>
 </body>
 </html>

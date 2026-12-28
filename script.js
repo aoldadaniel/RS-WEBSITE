@@ -18,6 +18,7 @@ const icons = {
   cap: '<path d="M2 9l10-5 10 5-10 5z"/><path d="M6 11v5c0 1.5 2.7 3 6 3s6-1.5 6-3v-5"/>',
   youtube: '<rect x="2" y="5" width="20" height="14" rx="4"/><path d="M10 9l5 3-5 3z"/>',
   shorts: '<rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10.5 9.5v5l4-2.5z"/>',
+  folder: '<path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
 };
 
 /* ---------- Navigation structure ---------- */
@@ -61,14 +62,12 @@ const sections = [
 
 const API_BASE_URL = "https://rs-youtube-proxy.aoldadaniel.workers.dev/api";
 const AUTH_TOKEN_KEY = "rs-auth-token";
-const DEFAULT_NAV_ORDER = Object.fromEntries(
-  sections.map((section) => [section.id, section.items.map((item) => item.page)])
-);
-DEFAULT_NAV_ORDER.sections = sections.map((section) => section.id);
-
-let navOrder = JSON.parse(JSON.stringify(DEFAULT_NAV_ORDER));
+let navigation = JSON.parse(JSON.stringify(sections));
+let siteData = { pages: [], tags: [], navigation };
 let navEditMode = false;
+let contentEditMode = false;
 let currentUser = null;
+let currentProfile = null;
 let sharedChannels = [];
 let sharedLoadError = "";
 let deferredAuthAction = null;
@@ -160,13 +159,149 @@ function cardGrid(items, withProgress = false) {
 function pageHeader(title, description) {
   return `
     <div class="page-header">
-      <h1>${title}</h1>
-      <p>${description}</p>
+      <h1>${escapeHtml(title)}</h1>
+      <p>${escapeHtml(description)}</p>
     </div>`;
 }
 
 function listBlock(items) {
   return `<ul class="list">${items.map((text) => `<li>${text}</li>`).join("")}</ul>`;
+}
+
+function profileAvatarMarkup(profile = currentProfile) {
+  const image = profile?.avatarDataUrl
+    ? `<img src="${escapeHtml(profile.avatarDataUrl)}" alt="" />`
+    : escapeHtml((profile?.displayName || profile?.email || currentUser?.email || "?").trim().charAt(0).toUpperCase());
+  return `<span class="profile-avatar">${image}</span>`;
+}
+
+function updateProfileAvatar() {
+  const shortcut = document.getElementById("profileShortcut");
+  if (shortcut) shortcut.innerHTML = profileAvatarMarkup();
+}
+
+function renderCatalogCard(card) {
+  const media = card.imageUrl
+    ? `<img src="${escapeHtml(card.imageUrl)}" alt="" loading="lazy" />`
+    : `<span class="catalog-card-placeholder">${escapeHtml(card.title.charAt(0).toUpperCase())}</span>`;
+  const title = card.targetUrl
+    ? `<a class="catalog-card-title" href="${escapeHtml(card.targetUrl)}" target="_blank" rel="noopener">${escapeHtml(card.title)}</a>`
+    : `<h3 class="catalog-card-title">${escapeHtml(card.title)}</h3>`;
+  const tags = (card.tags || []).length
+    ? `<div class="catalog-card-tags">${card.tags.map((tag) => `<span class="tag">${escapeHtml(tag)}</span>`).join("")}</div>`
+    : "";
+  const actions = contentEditMode && currentUser
+    ? `<div class="catalog-card-actions">
+         <button type="button" class="text-action" data-edit-card="${escapeHtml(card.id)}">Edit</button>
+         <button type="button" class="text-action danger" data-delete-card="${escapeHtml(card.id)}">Remove</button>
+       </div>`
+    : "";
+  return `
+    <article class="catalog-card">
+      <div class="catalog-card-media">${media}</div>
+      <div class="catalog-card-body">
+        ${title}
+        ${card.description ? `<p class="catalog-card-description">${escapeHtml(card.description)}</p>` : ""}
+        ${tags}
+        ${actions}
+      </div>
+    </article>`;
+}
+
+function renderCatalogPage(page, { showHeader = true } = {}) {
+  const editControls = currentUser
+    ? `<div class="page-edit-toolbar">
+         <button type="button" class="btn ghost" data-page-edit>${contentEditMode ? "Done" : "Edit shelves"}</button>
+         ${contentEditMode ? `<button type="button" class="btn primary" data-add-shelf="${escapeHtml(page.id)}">+ Add shelf</button>` : ""}
+       </div>`
+    : "";
+  const shelves = page.shelves.map((shelf, index) => {
+    const shelfControls = contentEditMode && currentUser
+      ? `<div class="shelf-actions">
+           <button type="button" class="text-action" data-move-shelf="up" data-shelf-id="${escapeHtml(shelf.id)}" ${index === 0 ? "disabled" : ""} aria-label="Move shelf up">↑</button>
+           <button type="button" class="text-action" data-move-shelf="down" data-shelf-id="${escapeHtml(shelf.id)}" ${index === page.shelves.length - 1 ? "disabled" : ""} aria-label="Move shelf down">↓</button>
+           <button type="button" class="text-action" data-edit-shelf="${escapeHtml(shelf.id)}">Rename</button>
+           <button type="button" class="text-action danger" data-delete-shelf="${escapeHtml(shelf.id)}">Remove</button>
+         </div>`
+      : "";
+    const cards = shelf.cards.length
+      ? shelf.cards.map(renderCatalogCard).join("")
+      : `<p class="empty-shelf">This shelf is empty${contentEditMode && currentUser ? " — add a card to get started." : "."}</p>`;
+    const addCard = contentEditMode && currentUser
+      ? `<button type="button" class="catalog-add-card" data-add-card="${escapeHtml(shelf.id)}">+ Add card</button>`
+      : "";
+    return `
+      <section class="catalog-shelf">
+        <div class="shelf-heading">
+          <h2>${escapeHtml(shelf.title)}</h2>
+          ${shelfControls}
+        </div>
+        <div class="shelf-row">${cards}${addCard}</div>
+      </section>`;
+  }).join("");
+  const empty = page.shelves.length
+    ? ""
+    : `<p class="placeholder-text">No shelves yet. ${contentEditMode && currentUser ? "Add one to start building this page." : "Sign in and choose Edit shelves to add content."}</p>`;
+
+  const header = showHeader
+    ? `<div class="page-header page-header-row">
+         <div><h1>${escapeHtml(page.title)}</h1><p>${escapeHtml(page.description)}</p></div>
+         ${editControls}
+       </div>`
+    : `<div class="page-edit-toolbar shorts-edit-toolbar">${editControls}</div>`;
+  return `
+    ${header}
+    ${shelves}
+    ${empty}`;
+}
+
+function renderShortsPage(page) {
+  return `${pages.shorts()}${renderCatalogPage(page, { showHeader: false })}`;
+}
+
+function renderProfilePage() {
+  if (!currentUser) {
+    return `
+      ${pageHeader("Profile", "Sign in to see your shared profile and settings.")}
+      <button type="button" class="btn primary" data-open-auth>Sign in</button>`;
+  }
+  const totalCards = siteData.pages.reduce(
+    (total, page) => total + page.shelves.reduce((count, shelf) => count + shelf.cards.length, 0),
+    0
+  );
+  const totalShelves = siteData.pages.reduce((total, page) => total + page.shelves.length, 0);
+  const memberSince = currentProfile?.createdAt
+    ? new Date(currentProfile.createdAt).toLocaleDateString()
+    : "—";
+  const displayName = currentProfile?.displayName || currentUser.email.split("@")[0];
+  const theme = currentProfile?.theme || document.documentElement.dataset.theme;
+  return `
+    ${pageHeader("Profile", "Your shared account, preferences, and activity.")}
+    <section class="profile-panel panel">
+      <div class="profile">
+        ${profileAvatarMarkup()}
+        <div>
+          <div class="profile-name">${escapeHtml(displayName)}</div>
+          <div class="profile-sub">${escapeHtml(currentUser.email)}</div>
+        </div>
+        <button type="button" class="btn ghost profile-edit-button" data-edit-profile>Edit profile</button>
+      </div>
+      <div class="profile-stat-grid">
+        <div class="profile-stat"><strong>${totalCards}</strong><span>Cards</span></div>
+        <div class="profile-stat"><strong>${totalShelves}</strong><span>Shelves</span></div>
+        <div class="profile-stat"><strong>${sharedChannels.length}</strong><span>Shorts channels</span></div>
+        <div class="profile-stat"><strong>${siteData.tags.length}</strong><span>Global tags</span></div>
+      </div>
+      <div class="setting-row"><span>Email</span><span class="card-meta">${escapeHtml(currentUser.email)}</span></div>
+      <div class="setting-row"><span>Member since</span><span class="card-meta">${escapeHtml(memberSince)}</span></div>
+      <div class="profile-theme">
+        <span>Color theme</span>
+        <div class="theme-options">
+          <button type="button" class="chip ${theme === "night-owl" ? "selected" : ""}" data-theme-option="night-owl">Night Owl · Light</button>
+          <button type="button" class="chip ${theme === "tokyo-night" ? "selected" : ""}" data-theme-option="tokyo-night">Tokyo Night · Dark</button>
+        </div>
+      </div>
+    </section>`;
 }
 
 /* ---------- Page renderers ---------- */
@@ -285,57 +420,321 @@ const content = document.getElementById("content");
 
 function renderPage() {
   const name = window.location.hash.replace("#", "") || "watching";
-  const render = pages[name] || pages.watching;
-  content.innerHTML = render();
+  const page = siteData.pages.find((entry) => entry.id === name);
+  if (name === "profile") {
+    content.innerHTML = renderProfilePage();
+  } else if (name === "shorts" && page) {
+    content.innerHTML = renderShortsPage(page);
+  } else if (!page) {
+    const render = pages[name] || pages.watching;
+    content.innerHTML = render();
+  } else {
+    content.innerHTML = renderCatalogPage(page);
+  }
 
   document.querySelectorAll(".nav-link").forEach((link) => {
     link.classList.toggle("active", link.dataset.page === name);
   });
+  updateProfileAvatar();
 
   closeMenu();
   window.scrollTo(0, 0);
 }
 
-/* Clicks inside the page: settings toggles, add channel, remove channel */
+/* Page actions */
 content.addEventListener("click", (event) => {
-  const toggle = event.target.closest("[data-toggle]");
-  if (toggle) {
-    toggle.classList.toggle("on");
+  if (event.target.closest("[data-open-auth]")) {
+    openAuthModal("login");
     return;
   }
-
   if (event.target.closest("#addChannelBtn")) {
     openChannelModal();
     return;
   }
-
+  if (event.target.closest("[data-page-edit]")) {
+    contentEditMode = !contentEditMode;
+    renderPage();
+    return;
+  }
+  const themeOption = event.target.closest("[data-theme-option]");
+  if (themeOption) {
+    void updateThemePreference(themeOption.dataset.themeOption);
+    return;
+  }
+  if (event.target.closest("[data-edit-profile]")) {
+    openEditor("profile");
+    return;
+  }
+  const addShelf = event.target.closest("[data-add-shelf]");
+  if (addShelf) {
+    openEditor("shelf", { pageId: addShelf.dataset.addShelf });
+    return;
+  }
+  const addCard = event.target.closest("[data-add-card]");
+  if (addCard) {
+    openEditor("card", { shelfId: addCard.dataset.addCard });
+    return;
+  }
+  const editCard = event.target.closest("[data-edit-card]");
+  if (editCard) {
+    const card = siteData.pages.flatMap((page) => page.shelves)
+      .flatMap((shelf) => shelf.cards).find((item) => item.id === editCard.dataset.editCard);
+    if (card) openEditor("card", { card });
+    return;
+  }
+  const editShelf = event.target.closest("[data-edit-shelf]");
+  if (editShelf) {
+    const shelf = siteData.pages.flatMap((page) => page.shelves)
+      .find((item) => item.id === editShelf.dataset.editShelf);
+    if (shelf) openEditor("shelf", { shelf });
+    return;
+  }
+  const moveShelfButton = event.target.closest("[data-move-shelf]");
+  if (moveShelfButton) {
+    void moveShelf(moveShelfButton.dataset.shelfId, moveShelfButton.dataset.moveShelf);
+    return;
+  }
+  const deleteShelfButton = event.target.closest("[data-delete-shelf]");
+  if (deleteShelfButton) {
+    void deleteShelf(deleteShelfButton.dataset.deleteShelf);
+    return;
+  }
+  const deleteCardButton = event.target.closest("[data-delete-card]");
+  if (deleteCardButton) {
+    void deleteCard(deleteCardButton.dataset.deleteCard);
+    return;
+  }
   const remove = event.target.closest("[data-remove]");
   if (remove) {
     void removeChannel(remove.dataset.remove);
   }
 });
 
-/* ---------- Navigation builder ---------- */
-function orderedItems(section) {
-  const order = navOrder[section.id] || [];
-  return [...section.items].sort((a, b) => {
-    const aIndex = order.indexOf(a.page);
-    const bIndex = order.indexOf(b.page);
-    return (aIndex < 0 ? Number.MAX_SAFE_INTEGER : aIndex) -
-      (bIndex < 0 ? Number.MAX_SAFE_INTEGER : bIndex);
-  });
+const editorModal = document.getElementById("editorModal");
+const editorForm = document.getElementById("editorForm");
+const editorFields = document.getElementById("editorFields");
+const editorError = document.getElementById("editorError");
+const editorSave = document.getElementById("editorSave");
+let editorState = null;
+
+function editorField(label, name, value = "", type = "text", placeholder = "") {
+  return `<label class="field"><span>${escapeHtml(label)}</span><input name="${name}" type="${type}" value="${escapeHtml(value)}" placeholder="${escapeHtml(placeholder)}" /></label>`;
 }
 
+function openEditor(type, options = {}) {
+  editorState = { type, ...options };
+  editorError.hidden = true;
+  let title = "Edit";
+  let fields = "";
+
+  if (type === "page") {
+    title = "Add sidebar page";
+    const sectionOptions = navigation.map((section) =>
+      `<option value="${escapeHtml(section.id)}">${escapeHtml(section.label)}</option>`
+    ).join("");
+    fields = `${editorField("Page name", "title", "", "text", "My collection")}
+      <label class="field"><span>Sidebar section</span><select name="sectionId">${sectionOptions}</select></label>`;
+  } else if (type === "shelf") {
+    title = options.shelf ? "Rename shelf" : "Add shelf";
+    fields = editorField("Shelf name", "title", options.shelf?.title || "", "text", "Favorites");
+  } else if (type === "card") {
+    title = options.card ? "Edit card" : "Add card";
+    const card = options.card || {};
+    fields = `${editorField("Title", "title", card.title || "", "text", "Card title")}
+      <label class="field"><span>Description</span><textarea name="description" placeholder="Optional details">${escapeHtml(card.description || "")}</textarea></label>
+      ${editorField("Image URL (optional)", "imageUrl", card.imageUrl || "", "url", "https://...")}
+      ${editorField("Link URL (optional)", "targetUrl", card.targetUrl || "", "url", "https://...")}
+      ${editorField("Tags (comma-separated)", "tags", (card.tags || []).join(", "), "text", "Music, Favorites")}
+      <p class="card-meta">Tags are shared across the site. New names are added globally when this card is saved.</p>`;
+  } else if (type === "profile") {
+    title = "Edit profile";
+    const profile = currentProfile || {};
+    const settings = profile.settings || {};
+    fields = `${editorField("Display name", "displayName", profile.displayName || "", "text", currentUser?.email || "")}
+      <label class="field"><span>Profile picture</span><input name="avatarFile" type="file" accept="image/png,image/jpeg,image/webp" /></label>
+      <label class="field"><span>Theme</span><select name="theme">
+        <option value="night-owl" ${profile.theme === "night-owl" ? "selected" : ""}>Night Owl · Light</option>
+        <option value="tokyo-night" ${profile.theme !== "night-owl" ? "selected" : ""}>Tokyo Night · Dark</option>
+      </select></label>
+      <label class="field checkbox-field"><input name="removeAvatar" type="checkbox" /><span>Remove current profile picture</span></label>
+      <label class="field checkbox-field"><input name="autoplay" type="checkbox" ${settings.autoplay ? "checked" : ""} /><span>Autoplay next episode</span></label>
+      <label class="field checkbox-field"><input name="subtitles" type="checkbox" ${settings.subtitles ? "checked" : ""} /><span>Show subtitles by default</span></label>
+      <label class="field checkbox-field"><input name="notifications" type="checkbox" ${settings.notifications ? "checked" : ""} /><span>New episode notifications</span></label>
+      <label class="field checkbox-field"><input name="compactCards" type="checkbox" ${settings.compactCards ? "checked" : ""} /><span>Compact cards</span></label>`;
+  }
+
+  document.getElementById("editorTitle").textContent = title;
+  editorFields.innerHTML = fields;
+  editorSave.textContent = type === "page" ? "Add page" : type === "shelf" && !options.shelf
+    ? "Add shelf"
+    : type === "card" && !options.card
+      ? "Add card"
+      : "Save";
+  editorForm.reset();
+  if (type === "profile") {
+    editorFields.querySelector('[name="displayName"]').value = currentProfile?.displayName || "";
+    editorFields.querySelector('[name="theme"]').value = currentProfile?.theme || "tokyo-night";
+    for (const setting of ["autoplay", "subtitles", "notifications", "compactCards"]) {
+      editorFields.querySelector(`[name="${setting}"]`).checked = Boolean(currentProfile?.settings?.[setting]);
+    }
+  } else if (type === "shelf") {
+    editorFields.querySelector('[name="title"]').value = options.shelf?.title || "";
+  } else if (type === "card" && options.card) {
+    editorFields.querySelector('[name="title"]').value = options.card.title;
+    editorFields.querySelector('[name="description"]').value = options.card.description || "";
+    editorFields.querySelector('[name="imageUrl"]').value = options.card.imageUrl || "";
+    editorFields.querySelector('[name="targetUrl"]').value = options.card.targetUrl || "";
+    editorFields.querySelector('[name="tags"]').value = (options.card.tags || []).join(", ");
+  }
+  editorModal.hidden = false;
+  editorFields.querySelector("input,textarea,select")?.focus();
+}
+
+function closeEditor() {
+  editorModal.hidden = true;
+  editorState = null;
+}
+
+editorModal.addEventListener("click", (event) => {
+  if (event.target.closest("[data-editor-close]")) closeEditor();
+});
+
+async function fileToAvatarDataUrl(file) {
+  if (!file.type.match(/^image\/(png|jpeg|webp)$/) || file.size > 8_000_000) {
+    throw new Error("Choose a PNG, JPEG, or WebP image smaller than 8 MB.");
+  }
+  const image = await createImageBitmap(file);
+  const size = 256;
+  const scale = Math.min(1, size / Math.max(image.width, image.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(image.width * scale));
+  canvas.height = Math.max(1, Math.round(image.height * scale));
+  canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+  image.close();
+  const dataUrl = canvas.toDataURL("image/webp", 0.8);
+  if (dataUrl.length > 145_000) throw new Error("That image is too large after compression. Choose another image.");
+  return dataUrl;
+}
+
+editorForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!editorState) return;
+  editorError.hidden = true;
+  editorSave.disabled = true;
+  const data = new FormData(editorForm);
+  const value = (name) => String(data.get(name) || "").trim();
+
+  try {
+    if (editorState.type === "page") {
+      await apiRequest("/pages", {
+        method: "POST",
+        body: { title: value("title"), sectionId: value("sectionId") },
+      });
+    } else if (editorState.type === "shelf") {
+      if (editorState.shelf) {
+        await apiRequest(`/shelves/${encodeURIComponent(editorState.shelf.id)}`, {
+          method: "PUT",
+          body: { title: value("title") },
+        });
+      } else {
+        await apiRequest("/shelves", {
+          method: "POST",
+          body: { pageId: editorState.pageId, title: value("title") },
+        });
+      }
+    } else if (editorState.type === "card") {
+      const tags = [...new Set(value("tags").split(",").map((tag) => tag.trim()).filter(Boolean))];
+      for (const name of tags) {
+        await apiRequest("/tags", { method: "POST", body: { name } });
+      }
+      const card = {
+        title: value("title"),
+        description: value("description"),
+        imageUrl: value("imageUrl"),
+        targetUrl: value("targetUrl"),
+        tags,
+      };
+      if (editorState.card) {
+        await apiRequest(`/cards/${encodeURIComponent(editorState.card.id)}`, {
+          method: "PUT",
+          body: card,
+        });
+      } else {
+        await apiRequest("/cards", {
+          method: "POST",
+          body: { ...card, shelfId: editorState.shelfId },
+        });
+      }
+    } else if (editorState.type === "profile") {
+      const body = {
+        displayName: value("displayName"),
+        theme: value("theme"),
+        settings: Object.fromEntries(
+          ["autoplay", "subtitles", "notifications", "compactCards"]
+            .map((key) => [key, data.has(key)])
+        ),
+      };
+      const avatar = data.get("avatarFile");
+      if (avatar instanceof File && avatar.size) {
+        body.avatarDataUrl = await fileToAvatarDataUrl(avatar);
+      } else if (data.has("removeAvatar")) {
+        body.avatarDataUrl = "";
+      }
+      currentProfile = await apiRequest("/profile", { method: "PUT", body });
+      applyTheme(currentProfile.theme);
+    }
+    closeEditor();
+    await refreshPublicData();
+  } catch (error) {
+    editorError.textContent = error.message;
+    editorError.hidden = false;
+  } finally {
+    editorSave.disabled = false;
+  }
+});
+
+async function moveShelf(id, direction) {
+  try {
+    await apiRequest(`/shelves/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: { direction },
+    });
+    await refreshPublicData();
+  } catch (error) {
+    setSidebarStatus(error.message);
+  }
+}
+
+async function deleteShelf(id) {
+  const shelf = siteData.pages.flatMap((page) => page.shelves).find((item) => item.id === id);
+  if (!shelf || !confirm(`Remove "${shelf.title}" and all cards on it?`)) return;
+  try {
+    await apiRequest(`/shelves/${encodeURIComponent(id)}`, { method: "DELETE" });
+    await refreshPublicData();
+  } catch (error) {
+    setSidebarStatus(error.message);
+  }
+}
+
+async function deleteCard(id) {
+  const card = siteData.pages.flatMap((page) => page.shelves)
+    .flatMap((shelf) => shelf.cards).find((item) => item.id === id);
+  if (!card || !confirm(`Remove "${card.title}"?`)) return;
+  try {
+    await apiRequest(`/cards/${encodeURIComponent(id)}`, { method: "DELETE" });
+    await refreshPublicData();
+  } catch (error) {
+    setSidebarStatus(error.message);
+  }
+}
+
+/* ---------- Navigation builder ---------- */
 function buildNav() {
   const nav = document.getElementById("nav");
   nav.replaceChildren();
   nav.classList.toggle("editing", navEditMode);
 
-  const sectionOrder = navOrder.sections || DEFAULT_NAV_ORDER.sections;
-  const orderedSections = [...sections].sort(
-    (a, b) => sectionOrder.indexOf(a.id) - sectionOrder.indexOf(b.id)
-  );
-  orderedSections.forEach((section, sectionIndex) => {
+  navigation.forEach((section, sectionIndex) => {
     const wrapper = document.createElement("div");
     wrapper.className = "nav-section";
 
@@ -356,7 +755,7 @@ function buildNav() {
         button.className = "nav-move-button";
         button.dataset.moveSection = direction;
         button.dataset.section = section.id;
-        button.disabled = direction === "up" ? sectionIndex === 0 : sectionIndex === orderedSections.length - 1;
+        button.disabled = direction === "up" ? sectionIndex === 0 : sectionIndex === navigation.length - 1;
         button.setAttribute("aria-label", `${direction === "up" ? "Move up" : "Move down"} ${section.label} section`);
         button.textContent = labelText;
         controls.appendChild(button);
@@ -368,20 +767,17 @@ function buildNav() {
     const list = document.createElement("ul");
     list.className = "nav-list";
 
-    const items = orderedItems(section);
-    items.forEach((item, index) => {
+    section.items.forEach((item, index) => {
       const li = document.createElement("li");
       li.className = "nav-item";
       const link = document.createElement("a");
       link.href = `#${item.page}`;
       link.className = "nav-link";
       link.dataset.page = item.page;
-      link.innerHTML =
-        '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">' +
-        icons[item.icon] +
-        "</svg><span>" +
-        item.name +
-        "</span>";
+      link.innerHTML = `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${icons[item.icon] || icons.folder}</svg>`;
+      const linkLabel = document.createElement("span");
+      linkLabel.textContent = item.name;
+      link.appendChild(linkLabel);
 
       li.appendChild(link);
       if (navEditMode) {
@@ -395,13 +791,23 @@ function buildNav() {
           button.dataset.move = direction;
           button.dataset.page = item.page;
           button.dataset.section = section.id;
-          button.disabled = direction === "up" ? index === 0 : index === items.length - 1;
+          button.disabled = direction === "up" ? index === 0 : index === section.items.length - 1;
           button.setAttribute("aria-label", `${direction === "up" ? "Move up" : "Move down"} ${item.name}`);
           button.textContent = label;
           controls.appendChild(button);
         }
 
         li.appendChild(controls);
+        const page = siteData.pages.find((entry) => entry.id === item.page);
+        if (page && !page.isSystem) {
+          const remove = document.createElement("button");
+          remove.type = "button";
+          remove.className = "nav-delete-button";
+          remove.dataset.deletePage = page.id;
+          remove.textContent = "×";
+          remove.setAttribute("aria-label", `Remove ${page.title} page`);
+          li.appendChild(remove);
+        }
       }
       list.appendChild(li);
     });
@@ -410,6 +816,15 @@ function buildNav() {
     wrapper.appendChild(list);
     nav.appendChild(wrapper);
   });
+
+  if (navEditMode) {
+    const addPage = document.createElement("button");
+    addPage.type = "button";
+    addPage.className = "nav-add-page";
+    addPage.textContent = "+ Add page";
+    addPage.addEventListener("click", () => openEditor("page"));
+    nav.appendChild(addPage);
+  }
 }
 
 document.getElementById("nav").addEventListener("click", (event) => {
@@ -419,8 +834,30 @@ document.getElementById("nav").addEventListener("click", (event) => {
     return;
   }
   const button = event.target.closest("[data-move]");
-  if (button) void moveNavigationItem(button.dataset.section, button.dataset.page, button.dataset.move);
+  if (button) {
+    void moveNavigationItem(button.dataset.section, button.dataset.page, button.dataset.move);
+    return;
+  }
+  const removePage = event.target.closest("[data-delete-page]");
+  if (removePage) void deletePage(removePage.dataset.deletePage);
 });
+
+async function saveNavigation(oldNavigation) {
+  try {
+    navigation = await apiRequest("/navigation", {
+      method: "PUT",
+      body: { navigation },
+    });
+    siteData.navigation = navigation;
+    buildNav();
+    setSidebarStatus("Menu order saved for both accounts.");
+  } catch (error) {
+    navigation = oldNavigation;
+    siteData.navigation = navigation;
+    buildNav();
+    setSidebarStatus(error.message);
+  }
+}
 
 async function moveNavigationSection(sectionId, direction) {
   if (!currentUser) {
@@ -430,27 +867,15 @@ async function moveNavigationSection(sectionId, direction) {
     return;
   }
 
-  const sectionOrder = navOrder.sections;
-  const currentIndex = sectionOrder.indexOf(sectionId);
+  const currentIndex = navigation.findIndex((section) => section.id === sectionId);
   const nextIndex = currentIndex + (direction === "up" ? -1 : 1);
-  if (currentIndex < 0 || nextIndex < 0 || nextIndex >= sectionOrder.length) return;
+  if (currentIndex < 0 || nextIndex < 0 || nextIndex >= navigation.length) return;
 
-  const oldOrder = JSON.parse(JSON.stringify(navOrder));
-  [sectionOrder[currentIndex], sectionOrder[nextIndex]] =
-    [sectionOrder[nextIndex], sectionOrder[currentIndex]];
+  const oldNavigation = JSON.parse(JSON.stringify(navigation));
+  [navigation[currentIndex], navigation[nextIndex]] =
+    [navigation[nextIndex], navigation[currentIndex]];
   buildNav();
-
-  try {
-    navOrder = await apiRequest("/navigation", {
-      method: "PUT",
-      body: { order: navOrder },
-    });
-    setSidebarStatus("Menu order saved for both accounts.");
-  } catch (error) {
-    navOrder = oldOrder;
-    buildNav();
-    setSidebarStatus(error.message);
-  }
+  await saveNavigation(oldNavigation);
 }
 
 async function moveNavigationItem(sectionId, page, direction) {
@@ -461,27 +886,17 @@ async function moveNavigationItem(sectionId, page, direction) {
     return;
   }
 
-  const sectionOrder = navOrder[sectionId];
-  const currentIndex = sectionOrder.indexOf(page);
+  const section = navigation.find((item) => item.id === sectionId);
+  if (!section) return;
+  const currentIndex = section.items.findIndex((item) => item.page === page);
   const nextIndex = currentIndex + (direction === "up" ? -1 : 1);
-  if (currentIndex < 0 || nextIndex < 0 || nextIndex >= sectionOrder.length) return;
+  if (currentIndex < 0 || nextIndex < 0 || nextIndex >= section.items.length) return;
 
-  const oldOrder = JSON.parse(JSON.stringify(navOrder));
-  [sectionOrder[currentIndex], sectionOrder[nextIndex]] =
-    [sectionOrder[nextIndex], sectionOrder[currentIndex]];
+  const oldNavigation = JSON.parse(JSON.stringify(navigation));
+  [section.items[currentIndex], section.items[nextIndex]] =
+    [section.items[nextIndex], section.items[currentIndex]];
   buildNav();
-
-  try {
-    navOrder = await apiRequest("/navigation", {
-      method: "PUT",
-      body: { order: navOrder },
-    });
-    setSidebarStatus("Menu order saved for both accounts.");
-  } catch (error) {
-    navOrder = oldOrder;
-    buildNav();
-    setSidebarStatus(error.message);
-  }
+  await saveNavigation(oldNavigation);
 }
 
 document.getElementById("navEditButton").addEventListener("click", () => {
@@ -496,6 +911,18 @@ document.getElementById("navEditButton").addEventListener("click", () => {
   document.getElementById("navEditButton").textContent = navEditMode ? "Done" : "Edit";
   buildNav();
 });
+
+async function deletePage(id) {
+  const page = siteData.pages.find((entry) => entry.id === id);
+  if (!page || !confirm(`Remove "${page.title}" and all its shelves and cards?`)) return;
+  try {
+    await apiRequest(`/pages/${encodeURIComponent(id)}`, { method: "DELETE" });
+    await refreshPublicData();
+    if (window.location.hash === `#${id}`) window.location.hash = "#watching";
+  } catch (error) {
+    setSidebarStatus(error.message);
+  }
+}
 
 /* ---------- Mobile menu ---------- */
 const sidebar = document.getElementById("sidebar");
@@ -524,6 +951,7 @@ const themeToggle = document.getElementById("themeToggle");
 const root = document.documentElement;
 
 function applyTheme(theme) {
+  if (!["night-owl", "tokyo-night"].includes(theme)) return;
   root.setAttribute("data-theme", theme);
   try {
     localStorage.setItem("rs-theme", theme);
@@ -533,9 +961,24 @@ function applyTheme(theme) {
 }
 
 themeToggle.addEventListener("click", () => {
-  const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
-  applyTheme(next);
+  const next = root.getAttribute("data-theme") === "night-owl" ? "tokyo-night" : "night-owl";
+  void updateThemePreference(next);
 });
+
+async function updateThemePreference(theme) {
+  applyTheme(theme);
+  if (currentProfile) currentProfile.theme = theme;
+  if (!currentUser) return;
+  try {
+    currentProfile = await apiRequest("/profile", {
+      method: "PUT",
+      body: { theme },
+    });
+    renderPage();
+  } catch (error) {
+    setSidebarStatus(`Theme changed on this device, but sync failed: ${error.message}`);
+  }
+}
 
 let savedTheme = null;
 try {
@@ -543,7 +986,7 @@ try {
 } catch (e) {
   savedTheme = null;
 }
-if (savedTheme === "light" || savedTheme === "dark") {
+if (savedTheme === "night-owl" || savedTheme === "tokyo-night") {
   applyTheme(savedTheme);
 }
 
@@ -556,19 +999,6 @@ const LEVELS = [
   { id: "easy", label: "Easy", color: "#34d399" },
   { id: "medium", label: "Medium", color: "#facc15" },
   { id: "hard", label: "Hard", color: "#f87171" },
-];
-
-const CHANNEL_TAGS = [
-  "Entertainment",
-  "News",
-  "Music",
-  "Gaming",
-  "Comedy",
-  "Education",
-  "Sports",
-  "Tech",
-  "Food",
-  "Travel",
 ];
 
 const STORAGE_KEY = "rs-shorts-channels";
@@ -592,27 +1022,18 @@ function saveLocalChannels(list) {
   }
 }
 
-function validMenuOrder(order) {
-  return order &&
-    typeof order === "object" &&
-    Object.keys(order).length === Object.keys(DEFAULT_NAV_ORDER).length &&
-    Object.keys(DEFAULT_NAV_ORDER).every((sectionId) =>
-      Array.isArray(order[sectionId]) &&
-      order[sectionId].length === DEFAULT_NAV_ORDER[sectionId].length &&
-      new Set(order[sectionId]).size === DEFAULT_NAV_ORDER[sectionId].length &&
-      DEFAULT_NAV_ORDER[sectionId].every((page) => order[sectionId].includes(page))
-    );
-}
-
 async function refreshPublicData() {
   try {
-    const [channels, order] = await Promise.all([
+    const [channels, data] = await Promise.all([
       apiRequest("/shorts"),
-      apiRequest("/navigation"),
+      apiRequest("/site"),
     ]);
     sharedChannels = channels;
-    if (validMenuOrder(order)) navOrder = order;
+    siteData = data;
+    navigation = data.navigation;
     sharedLoadError = "";
+    currentProfile = currentUser ? await apiRequest("/profile") : null;
+    if (currentProfile?.theme) applyTheme(currentProfile.theme);
   } catch (error) {
     sharedLoadError = `Shared collection could not be loaded: ${error.message}`;
   }
@@ -707,16 +1128,16 @@ function channelCard(channel) {
   return `
     <article class="channel-card">
       <div class="channel-media">
-        <div class="channel-tags">
-          <span class="tag tag-level" style="--chip-color:${level.color}">${level.label}</span>
-          ${subsTag}
-          ${categoryTags}
-        </div>
         ${media}
       </div>
       <div class="channel-info">
         <a class="channel-name" href="${escapeHtml(channel.url)}" target="_blank" rel="noopener">${escapeHtml(channel.name)}</a>
         <p class="channel-desc">${escapeHtml(channel.description)}</p>
+        <div class="channel-tags">
+          <span class="tag tag-level" style="--chip-color:${level.color}">${level.label}</span>
+          ${subsTag}
+          ${categoryTags}
+        </div>
         ${removeButton}
       </div>
     </article>`;
@@ -734,8 +1155,8 @@ function renderChipGroups() {
       `<button type="button" class="chip level-chip ${l.id === selectedLevel ? "selected" : ""}" data-level="${l.id}" style="--chip-color:${l.color}">${l.label}</button>`
   ).join("");
 
-  document.getElementById("tagGroup").innerHTML = CHANNEL_TAGS.map(
-    (t) => `<button type="button" class="chip ${selectedTags.has(t) ? "selected" : ""}" data-tag="${t}">${t}</button>`
+  document.getElementById("tagGroup").innerHTML = siteData.tags.map(
+    (tag) => `<button type="button" class="chip ${selectedTags.has(tag.name) ? "selected" : ""}" data-tag="${escapeHtml(tag.name)}">${escapeHtml(tag.name)}</button>`
   ).join("");
 }
 
@@ -843,6 +1264,7 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     if (!channelModal.hidden) closeChannelModal();
     if (!authModal.hidden) closeAuthModal();
+    if (!editorModal.hidden) closeEditor();
   }
 });
 
@@ -896,6 +1318,7 @@ async function handleLogout() {
   }
   setAuthToken(null);
   currentUser = null;
+  currentProfile = null;
   navEditMode = false;
   document.getElementById("navEditButton").textContent = "Edit";
   updateAuthButton();

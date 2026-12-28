@@ -5,19 +5,6 @@ const ALLOWED_ORIGINS = new Set([
   "null",
 ]);
 
-const CHANNEL_TAGS = new Set([
-  "Entertainment",
-  "News",
-  "Music",
-  "Gaming",
-  "Comedy",
-  "Education",
-  "Sports",
-  "Tech",
-  "Food",
-  "Travel",
-]);
-
 const DEFAULT_NAV_ORDER = {
   sections: ["dashboard", "library", "other"],
   dashboard: ["watching", "profile", "bookmarks", "settings"],
@@ -35,6 +22,64 @@ const DEFAULT_NAV_ORDER = {
   other: ["history", "my-subtitles", "instructions", "knowledge-base"],
 };
 
+const DEFAULT_NAVIGATION = [
+  {
+    id: "dashboard",
+    label: "Dashboard",
+    items: [
+      { name: "Watching", icon: "eye", page: "watching" },
+      { name: "Profile", icon: "user", page: "profile" },
+      { name: "Bookmarks", icon: "bookmark", page: "bookmarks" },
+      { name: "Settings", icon: "settings", page: "settings" },
+    ],
+  },
+  {
+    id: "library",
+    label: "Library",
+    items: [
+      { name: "New Releases", icon: "sparkles", page: "new-releases" },
+      { name: "Collections", icon: "layers", page: "collections" },
+      { name: "Movies", icon: "film", page: "movies" },
+      { name: "Series", icon: "monitor", page: "series" },
+      { name: "TV Shows", icon: "tv", page: "tv-shows" },
+      { name: "Stand-ups", icon: "mic", page: "stand-ups" },
+      { name: "Documentaries", icon: "clapperboard", page: "documentaries" },
+      { name: "YouTube", icon: "youtube", page: "youtube" },
+      { name: "Shorts", icon: "shorts", page: "shorts" },
+    ],
+  },
+  {
+    id: "other",
+    label: "Other",
+    items: [
+      { name: "History", icon: "clock", page: "history" },
+      { name: "My Subtitles", icon: "captions", page: "my-subtitles" },
+      { name: "Instructions", icon: "book", page: "instructions" },
+      { name: "Knowledge Base", icon: "cap", page: "knowledge-base" },
+    ],
+  },
+];
+
+const VALID_NAV_ICONS = new Set([
+  "eye",
+  "user",
+  "bookmark",
+  "settings",
+  "layers",
+  "sparkles",
+  "film",
+  "monitor",
+  "tv",
+  "mic",
+  "clapperboard",
+  "clock",
+  "captions",
+  "book",
+  "cap",
+  "youtube",
+  "shorts",
+  "folder",
+]);
 const API_BASE = "https://www.googleapis.com/youtube/v3";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
 const PASSWORD_ITERATIONS = 100_000;
@@ -122,16 +167,60 @@ async function derivePasswordHash(password, saltHex, iterations) {
   return bytesToHex(new Uint8Array(bits));
 }
 
-async function readJson(request) {
+async function readJson(request, maxBytes = 16_384) {
   const contentLength = Number(request.headers.get("Content-Length") || 0);
-  if (contentLength > 16_384) {
+  if (contentLength > maxBytes) {
     return null;
   }
   try {
-    return await request.json();
+    const text = await request.text();
+    if (encoder.encode(text).byteLength > maxBytes) {
+      return null;
+    }
+    return JSON.parse(text);
   } catch {
     return null;
   }
+}
+
+function normalizeTag(value) {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const name = value.normalize("NFKC").trim().replace(/\s+/g, " ");
+  if (!name || name.length > 40 || /[\u0000-\u001f\u007f]/.test(name)) {
+    return null;
+  }
+  return name;
+}
+
+function normalizeTagList(values, max = 12) {
+  if (!Array.isArray(values)) return [];
+  const tags = [];
+  const seen = new Set();
+  for (const value of values) {
+    const tag = normalizeTag(value);
+    if (!tag) continue;
+    const key = tag.toLocaleLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tags.push(tag);
+    if (tags.length === max) break;
+  }
+  return tags;
+}
+
+async function ensureGlobalTags(db, tags, userId) {
+  const uniqueTags = normalizeTagList(tags);
+  if (!uniqueTags.length) return;
+  const now = new Date().toISOString();
+  await db.batch(uniqueTags.map((name) =>
+    db.prepare(
+      `INSERT INTO global_tags (id, name, normalized_name, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(normalized_name) DO NOTHING`
+    ).bind(crypto.randomUUID(), name, name.toLocaleLowerCase(), userId, now)
+  ));
 }
 
 function normalizeShortsChannel(input) {
@@ -153,9 +242,7 @@ function normalizeShortsChannel(input) {
     typeof input.description === "string" ? input.description.trim().slice(0, 2000) : "";
   const logo = typeof input.logo === "string" ? input.logo.trim().slice(0, 2048) : "";
   const level = ["easy", "medium", "hard"].includes(input.level) ? input.level : "easy";
-  const tags = Array.isArray(input.tags)
-    ? [...new Set(input.tags.filter((tag) => CHANNEL_TAGS.has(tag)))].slice(0, 10)
-    : [];
+  const tags = normalizeTagList(input.tags);
   const subscribers = Number.isSafeInteger(input.subscribers) && input.subscribers >= 0
     ? input.subscribers
     : null;
@@ -373,6 +460,7 @@ async function handleShorts(request, env, origin, user) {
     return jsonResponse({ error: "Invalid Shorts channel details." }, 400, origin);
   }
 
+  await ensureGlobalTags(env.DB, channel.tags, user.id);
   const id = crypto.randomUUID();
   const result = await env.DB.prepare(
     `INSERT INTO shorts_channels
@@ -420,6 +508,7 @@ async function handleImport(request, env, origin, user) {
     return jsonResponse({ imported: 0 }, 200, origin);
   }
 
+  await ensureGlobalTags(env.DB, channels.flatMap((channel) => channel.tags), user.id);
   const statements = channels.map((channel) =>
     env.DB.prepare(
       `INSERT INTO shorts_channels
@@ -460,32 +549,544 @@ async function handleDeleteShort(request, env, origin, user, id) {
   return emptyResponse(204, origin);
 }
 
+function clone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function isValidPageId(id) {
+  return typeof id === "string" && /^[a-z0-9][a-z0-9-]{0,79}$/.test(id);
+}
+
+function isValidNavigation(navigation, pageIds) {
+  if (!Array.isArray(navigation) || navigation.length < 1 || navigation.length > 10) {
+    return false;
+  }
+
+  const sectionIds = new Set();
+  const pageItems = new Set();
+  for (const section of navigation) {
+    if (!section || typeof section !== "object" ||
+        !/^[a-z0-9][a-z0-9-]{0,39}$/.test(section.id) ||
+        typeof section.label !== "string" ||
+        !section.label.trim() ||
+        section.label.length > 50 ||
+        !Array.isArray(section.items) ||
+        section.items.length > 60 ||
+        sectionIds.has(section.id)) {
+      return false;
+    }
+
+    sectionIds.add(section.id);
+    for (const item of section.items) {
+      if (!item || typeof item !== "object" ||
+          typeof item.name !== "string" ||
+          !item.name.trim() ||
+          item.name.length > 60 ||
+          !isValidPageId(item.page) ||
+          !pageIds.has(item.page) ||
+          !VALID_NAV_ICONS.has(item.icon) ||
+          pageItems.has(item.page)) {
+        return false;
+      }
+      pageItems.add(item.page);
+    }
+  }
+
+  const requiredPages = Object.entries(DEFAULT_NAV_ORDER)
+    .filter(([key]) => key !== "sections")
+    .flatMap(([, items]) => items);
+  return requiredPages.every((page) => pageItems.has(page));
+}
+
+async function getPageIds(db) {
+  const { results } = await db.prepare("SELECT id FROM site_pages").all();
+  return new Set(results.map((row) => row.id));
+}
+
+function legacyOrderToNavigation(order) {
+  const navigation = clone(DEFAULT_NAVIGATION);
+  const sectionOrder = order.sections || DEFAULT_NAV_ORDER.sections;
+  navigation.sort((a, b) => sectionOrder.indexOf(a.id) - sectionOrder.indexOf(b.id));
+  for (const section of navigation) {
+    const itemOrder = order[section.id] || [];
+    section.items.sort(
+      (a, b) => itemOrder.indexOf(a.page) - itemOrder.indexOf(b.page)
+    );
+  }
+  return navigation;
+}
+
+async function loadNavigation(db) {
+  const pageIds = await getPageIds(db);
+  const setting = await db.prepare(
+    "SELECT value_json FROM app_settings WHERE key = 'navigation'"
+  ).first();
+  if (setting) {
+    const navigation = JSON.parse(setting.value_json);
+    if (!isValidNavigation(navigation, pageIds)) {
+      throw new Error("Stored navigation configuration is invalid.");
+    }
+    return navigation;
+  }
+
+  const legacySetting = await db.prepare(
+    "SELECT value_json FROM app_settings WHERE key = 'nav_order'"
+  ).first();
+  if (legacySetting) {
+    const legacyOrder = JSON.parse(legacySetting.value_json);
+    if (isValidNavOrder(legacyOrder)) {
+      return legacyOrderToNavigation(legacyOrder);
+    }
+  }
+  return clone(DEFAULT_NAVIGATION);
+}
+
+function navigationSettingStatement(db, navigation) {
+  return db.prepare(
+    `INSERT INTO app_settings (key, value_json, updated_at)
+     VALUES ('navigation', ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+  ).bind(JSON.stringify(navigation), new Date().toISOString());
+}
+
 async function handleNavigation(request, env, origin, user) {
-  if (!env.DB) {
-    return jsonResponse({ error: "Shared storage is not configured." }, 503, origin);
-  }
-
   if (request.method === "GET") {
-    const setting = await env.DB.prepare(
-      "SELECT value_json FROM app_settings WHERE key = 'nav_order'"
-    ).first();
-    return jsonResponse(setting ? JSON.parse(setting.value_json) : DEFAULT_NAV_ORDER, 200, origin);
+    return jsonResponse(await loadNavigation(env.DB), 200, origin);
   }
-
   if (!user) {
     return jsonResponse({ error: "Sign in to edit the shared menu." }, 401, origin);
   }
+
   const body = await readJson(request);
-  if (!body || !isValidNavOrder(body.order)) {
-    return jsonResponse({ error: "Invalid menu order." }, 400, origin);
+  let navigation = body?.navigation;
+  if (!navigation && isValidNavOrder(body?.order)) {
+    navigation = legacyOrderToNavigation(body.order);
+  }
+  if (!isValidNavigation(navigation, await getPageIds(env.DB))) {
+    return jsonResponse({ error: "Invalid menu configuration." }, 400, origin);
   }
 
+  await navigationSettingStatement(env.DB, navigation).run();
+  return jsonResponse(navigation, 200, origin);
+}
+
+async function handleSite(request, env, origin) {
+  const [pageRows, shelfRows, cardRows, tagRows] = await Promise.all([
+    env.DB.prepare(
+      "SELECT id, title, description, is_system, position FROM site_pages ORDER BY position, title"
+    ).all(),
+    env.DB.prepare(
+      "SELECT id, page_id, title, position FROM site_shelves ORDER BY page_id, position, title"
+    ).all(),
+    env.DB.prepare(
+      `SELECT cards.id, cards.shelf_id, cards.title, cards.description,
+              cards.image_url, cards.target_url, cards.position, tags.name AS tag
+       FROM catalog_cards AS cards
+       LEFT JOIN catalog_card_tags AS card_tags ON card_tags.card_id = cards.id
+       LEFT JOIN global_tags AS tags ON tags.id = card_tags.tag_id
+       ORDER BY cards.shelf_id, cards.position, cards.title`
+    ).all(),
+    env.DB.prepare(
+      "SELECT id, name FROM global_tags ORDER BY normalized_name"
+    ).all(),
+  ]);
+
+  const pages = pageRows.results.map((row) => ({
+    id: row.id,
+    title: row.title,
+    description: row.description,
+    isSystem: Boolean(row.is_system),
+    position: row.position,
+    shelves: [],
+  }));
+  const pageById = new Map(pages.map((page) => [page.id, page]));
+  const shelfById = new Map();
+  for (const row of shelfRows.results) {
+    const page = pageById.get(row.page_id);
+    if (!page) continue;
+    const shelf = { id: row.id, title: row.title, position: row.position, cards: [] };
+    page.shelves.push(shelf);
+    shelfById.set(shelf.id, shelf);
+  }
+
+  const cardById = new Map();
+  for (const row of cardRows.results) {
+    const shelf = shelfById.get(row.shelf_id);
+    if (!shelf) continue;
+    let card = cardById.get(row.id);
+    if (!card) {
+      card = {
+        id: row.id,
+        title: row.title,
+        description: row.description,
+        imageUrl: row.image_url,
+        targetUrl: row.target_url,
+        position: row.position,
+        tags: [],
+      };
+      cardById.set(row.id, card);
+      shelf.cards.push(card);
+    }
+    if (row.tag) card.tags.push(row.tag);
+  }
+
+  const navigation = await loadNavigation(env.DB);
+  return jsonResponse({
+    pages,
+    tags: tagRows.results.map((row) => ({ id: row.id, name: row.name })),
+    navigation,
+  }, 200, origin);
+}
+
+async function getOrCreateProfile(env, user) {
+  const existing = await env.DB.prepare(
+    `SELECT user_profiles.display_name, user_profiles.avatar_data_url,
+            user_profiles.theme, user_profiles.settings_json, users.email, users.created_at
+     FROM users
+     LEFT JOIN user_profiles ON user_profiles.user_id = users.id
+     WHERE users.id = ?`
+  ).bind(user.id).first();
+  if (!existing) {
+    return null;
+  }
+
+  if (existing.theme == null) {
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO user_profiles (user_id, updated_at)
+       VALUES (?, ?)`
+    ).bind(user.id, new Date().toISOString()).run();
+    return getOrCreateProfile(env, user);
+  }
+
+  return {
+    email: existing.email,
+    createdAt: existing.created_at,
+    displayName: existing.display_name,
+    avatarDataUrl: existing.avatar_data_url,
+    theme: existing.theme,
+    settings: JSON.parse(existing.settings_json),
+  };
+}
+
+async function handleProfile(request, env, origin, user) {
+  if (!user) {
+    return jsonResponse({ error: "Sign in to view your profile." }, 401, origin);
+  }
+  if (request.method === "GET") {
+    return jsonResponse(await getOrCreateProfile(env, user), 200, origin);
+  }
+
+  const body = await readJson(request, 180_000);
+  if (!body || (body.displayName != null &&
+      (typeof body.displayName !== "string" || body.displayName.trim().length > 80))) {
+    return jsonResponse({ error: "Invalid profile settings." }, 400, origin);
+  }
+  if (body.avatarDataUrl != null &&
+      (typeof body.avatarDataUrl !== "string" ||
+       body.avatarDataUrl.length > 150_000 ||
+       (body.avatarDataUrl && !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(body.avatarDataUrl)))) {
+    return jsonResponse({ error: "Profile image must be a small PNG, JPEG, or WebP." }, 400, origin);
+  }
+  if (body.theme != null && !["night-owl", "tokyo-night"].includes(body.theme)) {
+    return jsonResponse({ error: "Choose Night Owl or Tokyo Night." }, 400, origin);
+  }
+
+  const current = await getOrCreateProfile(env, user);
+  const settings = { ...current.settings };
+  if (body.settings != null) {
+    if (typeof body.settings !== "object" || Array.isArray(body.settings)) {
+      return jsonResponse({ error: "Invalid profile settings." }, 400, origin);
+    }
+    for (const [key, value] of Object.entries(body.settings)) {
+      if (!["autoplay", "subtitles", "notifications", "compactCards"].includes(key) ||
+          typeof value !== "boolean") {
+        return jsonResponse({ error: "Invalid profile settings." }, 400, origin);
+      }
+      settings[key] = value;
+    }
+  }
+
+  const profile = {
+    displayName: body.displayName == null
+      ? current.displayName
+      : body.displayName.trim(),
+    avatarDataUrl: body.avatarDataUrl == null
+      ? current.avatarDataUrl
+      : body.avatarDataUrl,
+    theme: body.theme || current.theme,
+    settings,
+  };
   await env.DB.prepare(
-    `INSERT INTO app_settings (key, value_json, updated_at)
-     VALUES ('nav_order', ?, ?)
-     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
-  ).bind(JSON.stringify(body.order), new Date().toISOString()).run();
-  return jsonResponse(body.order, 200, origin);
+    `INSERT INTO user_profiles
+       (user_id, display_name, avatar_data_url, theme, settings_json, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       display_name = excluded.display_name,
+       avatar_data_url = excluded.avatar_data_url,
+       theme = excluded.theme,
+       settings_json = excluded.settings_json,
+       updated_at = excluded.updated_at`
+  ).bind(
+    user.id,
+    profile.displayName,
+    profile.avatarDataUrl,
+    profile.theme,
+    JSON.stringify(profile.settings),
+    new Date().toISOString()
+  ).run();
+  return jsonResponse({ ...profile, email: current.email, createdAt: current.createdAt }, 200, origin);
+}
+
+async function handleCreatePage(request, env, origin, user) {
+  if (!user) return jsonResponse({ error: "Sign in to add a page." }, 401, origin);
+  const body = await readJson(request);
+  const title = typeof body?.title === "string" ? body.title.trim() : "";
+  if (!title || title.length > 60) {
+    return jsonResponse({ error: "Page title must be 1–60 characters." }, 400, origin);
+  }
+
+  const navigation = await loadNavigation(env.DB);
+  const section = navigation.find((item) => item.id === body?.sectionId);
+  if (!section) return jsonResponse({ error: "Choose a valid sidebar section." }, 400, origin);
+
+  const id = `page-${crypto.randomUUID()}`;
+  const shelfId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  section.items.push({ name: title, icon: "folder", page: id });
+  const position = await env.DB.prepare(
+    "SELECT COALESCE(MAX(position), -1) + 1 AS position FROM site_pages"
+  ).first();
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO site_pages (id, title, description, is_system, position, created_by, created_at)
+       VALUES (?, ?, '', 0, ?, ?, ?)`
+    ).bind(id, title, position.position, user.id, now),
+    env.DB.prepare(
+      `INSERT INTO site_shelves (id, page_id, title, position, created_by, created_at)
+       VALUES (?, ?, 'First shelf', 0, ?, ?)`
+    ).bind(shelfId, id, user.id, now),
+    navigationSettingStatement(env.DB, navigation),
+  ]);
+  return jsonResponse({ id }, 201, origin);
+}
+
+async function handleDeletePage(request, env, origin, user, id) {
+  if (!user) return jsonResponse({ error: "Sign in to remove a page." }, 401, origin);
+  const page = await env.DB.prepare(
+    "SELECT is_system FROM site_pages WHERE id = ?"
+  ).bind(id).first();
+  if (!page) return jsonResponse({ error: "Page not found." }, 404, origin);
+  if (page.is_system) {
+    return jsonResponse({ error: "Built-in pages cannot be removed." }, 400, origin);
+  }
+
+  const navigation = await loadNavigation(env.DB);
+  for (const section of navigation) {
+    section.items = section.items.filter((item) => item.page !== id);
+  }
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM site_pages WHERE id = ? AND is_system = 0").bind(id),
+    navigationSettingStatement(env.DB, navigation),
+  ]);
+  return emptyResponse(204, origin);
+}
+
+async function handleCreateShelf(request, env, origin, user) {
+  if (!user) return jsonResponse({ error: "Sign in to add a shelf." }, 401, origin);
+  const body = await readJson(request);
+  const title = typeof body?.title === "string" ? body.title.trim() : "";
+  if (!title || title.length > 80 || !isValidPageId(body?.pageId)) {
+    return jsonResponse({ error: "Provide a page and a shelf title (1–80 characters)." }, 400, origin);
+  }
+  const page = await env.DB.prepare("SELECT id FROM site_pages WHERE id = ?")
+    .bind(body.pageId).first();
+  if (!page) return jsonResponse({ error: "Page not found." }, 404, origin);
+
+  const nextPosition = await env.DB.prepare(
+    "SELECT COALESCE(MAX(position), -1) + 1 AS position FROM site_shelves WHERE page_id = ?"
+  ).bind(body.pageId).first();
+  const id = crypto.randomUUID();
+  await env.DB.prepare(
+    `INSERT INTO site_shelves (id, page_id, title, position, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).bind(id, body.pageId, title, nextPosition.position, user.id, new Date().toISOString()).run();
+  return jsonResponse({ id }, 201, origin);
+}
+
+async function handleUpdateShelf(request, env, origin, user, id) {
+  if (!user) return jsonResponse({ error: "Sign in to edit shelves." }, 401, origin);
+  const body = await readJson(request);
+  const shelf = await env.DB.prepare(
+    "SELECT page_id, position FROM site_shelves WHERE id = ?"
+  ).bind(id).first();
+  if (!shelf) return jsonResponse({ error: "Shelf not found." }, 404, origin);
+
+  if (body?.direction === "up" || body?.direction === "down") {
+    const { results } = await env.DB.prepare(
+      "SELECT id FROM site_shelves WHERE page_id = ? ORDER BY position, title"
+    ).bind(shelf.page_id).all();
+    const ids = results.map((row) => row.id);
+    const currentIndex = ids.indexOf(id);
+    const nextIndex = currentIndex + (body.direction === "up" ? -1 : 1);
+    if (nextIndex < 0 || nextIndex >= ids.length) {
+      return jsonResponse({ error: "This shelf is already at the edge." }, 400, origin);
+    }
+    [ids[currentIndex], ids[nextIndex]] = [ids[nextIndex], ids[currentIndex]];
+    await env.DB.batch(ids.map((shelfId, position) =>
+      env.DB.prepare("UPDATE site_shelves SET position = ? WHERE id = ?")
+        .bind(position, shelfId)
+    ));
+    return jsonResponse({ moved: true }, 200, origin);
+  }
+
+  const title = typeof body?.title === "string" ? body.title.trim() : "";
+  if (!title || title.length > 80) {
+    return jsonResponse({ error: "Shelf title must be 1–80 characters." }, 400, origin);
+  }
+  await env.DB.prepare("UPDATE site_shelves SET title = ? WHERE id = ?")
+    .bind(title, id).run();
+  return jsonResponse({ id, title }, 200, origin);
+}
+
+async function handleDeleteShelf(request, env, origin, user, id) {
+  if (!user) return jsonResponse({ error: "Sign in to remove shelves." }, 401, origin);
+  const result = await env.DB.prepare("DELETE FROM site_shelves WHERE id = ?")
+    .bind(id).run();
+  if (!result.meta.changes) return jsonResponse({ error: "Shelf not found." }, 404, origin);
+  return emptyResponse(204, origin);
+}
+
+function normalizeCatalogCard(input) {
+  if (!input || typeof input !== "object") return null;
+  const title = typeof input.title === "string" ? input.title.trim() : "";
+  const description =
+    typeof input.description === "string" ? input.description.trim().slice(0, 1000) : "";
+  const imageUrl = typeof input.imageUrl === "string" ? input.imageUrl.trim() : "";
+  const targetUrl = typeof input.targetUrl === "string" ? input.targetUrl.trim() : "";
+  const tags = normalizeTagList(input.tags);
+  if (!title || title.length > 120 || tags.length > 12) return null;
+  for (const url of [imageUrl, targetUrl]) {
+    if (!url) continue;
+    try {
+      if (new URL(url).protocol !== "https:") return null;
+    } catch {
+      return null;
+    }
+  }
+  return { title, description, imageUrl, targetUrl, tags };
+}
+
+async function findGlobalTagIds(db, names) {
+  if (!names.length) return [];
+  const normalized = names.map((name) => name.toLocaleLowerCase());
+  const placeholders = normalized.map(() => "?").join(", ");
+  const { results } = await db.prepare(
+    `SELECT id, normalized_name FROM global_tags WHERE normalized_name IN (${placeholders})`
+  ).bind(...normalized).all();
+  if (results.length !== normalized.length) return null;
+  const idsByName = new Map(results.map((row) => [row.normalized_name, row.id]));
+  return normalized.map((name) => idsByName.get(name));
+}
+
+async function handleCreateCard(request, env, origin, user) {
+  if (!user) return jsonResponse({ error: "Sign in to add cards." }, 401, origin);
+  const body = await readJson(request);
+  const card = normalizeCatalogCard(body);
+  if (!card || !isValidPageId(body?.shelfId)) {
+    return jsonResponse({ error: "Invalid card details." }, 400, origin);
+  }
+  const shelf = await env.DB.prepare("SELECT id FROM site_shelves WHERE id = ?")
+    .bind(body.shelfId).first();
+  if (!shelf) return jsonResponse({ error: "Shelf not found." }, 404, origin);
+  const tagIds = await findGlobalTagIds(env.DB, card.tags);
+  if (!tagIds) {
+    return jsonResponse({ error: "Add each tag to the shared tag list first." }, 400, origin);
+  }
+  const position = await env.DB.prepare(
+    "SELECT COALESCE(MAX(position), -1) + 1 AS position FROM catalog_cards WHERE shelf_id = ?"
+  ).bind(body.shelfId).first();
+  const id = crypto.randomUUID();
+  const statements = [
+    env.DB.prepare(
+      `INSERT INTO catalog_cards
+         (id, shelf_id, title, description, image_url, target_url, position, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      id,
+      body.shelfId,
+      card.title,
+      card.description,
+      card.imageUrl,
+      card.targetUrl,
+      position.position,
+      user.id,
+      new Date().toISOString()
+    ),
+    ...tagIds.map((tagId) => env.DB.prepare(
+      "INSERT INTO catalog_card_tags (card_id, tag_id) VALUES (?, ?)"
+    ).bind(id, tagId)),
+  ];
+  await env.DB.batch(statements);
+  return jsonResponse({ ...card, id }, 201, origin);
+}
+
+async function handleUpdateCard(request, env, origin, user, id) {
+  if (!user) return jsonResponse({ error: "Sign in to edit cards." }, 401, origin);
+  const body = await readJson(request);
+  const card = normalizeCatalogCard(body);
+  if (!card) return jsonResponse({ error: "Invalid card details." }, 400, origin);
+  const existing = await env.DB.prepare("SELECT id FROM catalog_cards WHERE id = ?")
+    .bind(id).first();
+  if (!existing) return jsonResponse({ error: "Card not found." }, 404, origin);
+  const tagIds = await findGlobalTagIds(env.DB, card.tags);
+  if (!tagIds) {
+    return jsonResponse({ error: "Add each tag to the shared tag list first." }, 400, origin);
+  }
+  const statements = [
+    env.DB.prepare(
+      `UPDATE catalog_cards
+       SET title = ?, description = ?, image_url = ?, target_url = ?
+       WHERE id = ?`
+    ).bind(card.title, card.description, card.imageUrl, card.targetUrl, id),
+    env.DB.prepare("DELETE FROM catalog_card_tags WHERE card_id = ?").bind(id),
+    ...tagIds.map((tagId) => env.DB.prepare(
+      "INSERT INTO catalog_card_tags (card_id, tag_id) VALUES (?, ?)"
+    ).bind(id, tagId)),
+  ];
+  await env.DB.batch(statements);
+  return jsonResponse({ ...card, id }, 200, origin);
+}
+
+async function handleDeleteCard(request, env, origin, user, id) {
+  if (!user) return jsonResponse({ error: "Sign in to remove cards." }, 401, origin);
+  const result = await env.DB.prepare("DELETE FROM catalog_cards WHERE id = ?")
+    .bind(id).run();
+  if (!result.meta.changes) return jsonResponse({ error: "Card not found." }, 404, origin);
+  return emptyResponse(204, origin);
+}
+
+async function handleTags(request, env, origin, user) {
+  if (request.method === "GET") {
+    const { results } = await env.DB.prepare(
+      "SELECT id, name FROM global_tags ORDER BY normalized_name"
+    ).all();
+    return jsonResponse(results, 200, origin);
+  }
+  if (!user) return jsonResponse({ error: "Sign in to add shared tags." }, 401, origin);
+
+  const body = await readJson(request);
+  const name = normalizeTag(body?.name);
+  if (!name) return jsonResponse({ error: "Tag must be 1–40 characters." }, 400, origin);
+  const normalized = name.toLocaleLowerCase();
+  await env.DB.prepare(
+    `INSERT INTO global_tags (id, name, normalized_name, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(normalized_name) DO NOTHING`
+  ).bind(crypto.randomUUID(), name, normalized, user.id, new Date().toISOString()).run();
+  const tag = await env.DB.prepare(
+    "SELECT id, name FROM global_tags WHERE normalized_name = ?"
+  ).bind(normalized).first();
+  return jsonResponse(tag, 200, origin);
 }
 
 async function handleYouTubeLookup(url, env, origin) {
@@ -604,6 +1205,73 @@ export default {
     if (pathname === "/api/navigation" && ["GET", "PUT"].includes(request.method)) {
       const user = request.method === "PUT" ? await getSession(request, env) : null;
       return handleNavigation(request, env, origin, user);
+    }
+    if (pathname === "/api/site" && request.method === "GET") {
+      return handleSite(request, env, origin);
+    }
+    if (pathname === "/api/profile" && ["GET", "PUT"].includes(request.method)) {
+      return handleProfile(request, env, origin, await getSession(request, env));
+    }
+    if (pathname === "/api/tags" && ["GET", "POST"].includes(request.method)) {
+      const user = request.method === "POST" ? await getSession(request, env) : null;
+      return handleTags(request, env, origin, user);
+    }
+    if (pathname === "/api/pages" && request.method === "POST") {
+      return handleCreatePage(request, env, origin, await getSession(request, env));
+    }
+    const pageMatch = pathname.match(/^\/api\/pages\/([a-z0-9-]{1,80})$/);
+    if (pageMatch && request.method === "DELETE") {
+      return handleDeletePage(
+        request,
+        env,
+        origin,
+        await getSession(request, env),
+        pageMatch[1]
+      );
+    }
+    if (pathname === "/api/shelves" && request.method === "POST") {
+      return handleCreateShelf(request, env, origin, await getSession(request, env));
+    }
+    const shelfMatch = pathname.match(/^\/api\/shelves\/([a-z0-9-]{1,80})$/i);
+    if (shelfMatch && request.method === "PUT") {
+      return handleUpdateShelf(
+        request,
+        env,
+        origin,
+        await getSession(request, env),
+        shelfMatch[1]
+      );
+    }
+    if (shelfMatch && request.method === "DELETE") {
+      return handleDeleteShelf(
+        request,
+        env,
+        origin,
+        await getSession(request, env),
+        shelfMatch[1]
+      );
+    }
+    if (pathname === "/api/cards" && request.method === "POST") {
+      return handleCreateCard(request, env, origin, await getSession(request, env));
+    }
+    const cardMatch = pathname.match(/^\/api\/cards\/([0-9a-f-]{36})$/i);
+    if (cardMatch && request.method === "PUT") {
+      return handleUpdateCard(
+        request,
+        env,
+        origin,
+        await getSession(request, env),
+        cardMatch[1]
+      );
+    }
+    if (cardMatch && request.method === "DELETE") {
+      return handleDeleteCard(
+        request,
+        env,
+        origin,
+        await getSession(request, env),
+        cardMatch[1]
+      );
     }
 
     return jsonResponse({ error: "Not found." }, 404, origin);
