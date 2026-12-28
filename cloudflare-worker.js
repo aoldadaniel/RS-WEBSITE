@@ -37,7 +37,7 @@ const DEFAULT_NAV_ORDER = {
 
 const API_BASE = "https://www.googleapis.com/youtube/v3";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
-const PASSWORD_ITERATIONS = 120_000;
+const PASSWORD_ITERATIONS = 100_000;
 const LOGIN_WINDOW_SECONDS = 15 * 60;
 const LOGIN_MAX_ATTEMPTS = 5;
 const encoder = new TextEncoder();
