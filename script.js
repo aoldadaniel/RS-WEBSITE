@@ -227,9 +227,7 @@ function renderCatalogPage(page, { showHeader = true } = {}) {
     const cards = shelf.cards.length
       ? shelf.cards.map(renderCatalogCard).join("")
       : `<p class="empty-shelf">This shelf is empty${contentEditMode && currentUser ? " — add a card to get started." : "."}</p>`;
-    const addCard = contentEditMode && currentUser
-      ? `<button type="button" class="catalog-add-card" data-add-card="${escapeHtml(shelf.id)}">+ Add card</button>`
-      : "";
+    const addCard = `<button type="button" class="catalog-add-card" data-add-card="${escapeHtml(shelf.id)}">+ Add card</button>`;
     return `
       <section class="catalog-shelf">
         <div class="shelf-heading">
@@ -257,6 +255,15 @@ function renderCatalogPage(page, { showHeader = true } = {}) {
 
 function renderShortsPage(page) {
   return `${pages.shorts()}${renderCatalogPage(page, { showHeader: false })}`;
+}
+
+function addCardToShelf(shelfId) {
+  if (!currentUser) {
+    deferredAuthAction = { type: "add-card", shelfId };
+    openAuthModal("login");
+    return;
+  }
+  openEditor("card", { shelfId });
 }
 
 function renderProfilePage() {
@@ -472,7 +479,7 @@ content.addEventListener("click", (event) => {
   }
   const addCard = event.target.closest("[data-add-card]");
   if (addCard) {
-    openEditor("card", { shelfId: addCard.dataset.addCard });
+    addCardToShelf(addCard.dataset.addCard);
     return;
   }
   const editCard = event.target.closest("[data-edit-card]");
@@ -1300,6 +1307,8 @@ authForm.addEventListener("submit", async (event) => {
       buildNav();
     } else if (deferredAuthAction === "add-channel") {
       openChannelModal();
+    } else if (deferredAuthAction?.type === "add-card") {
+      openEditor("card", { shelfId: deferredAuthAction.shelfId });
     }
     deferredAuthAction = null;
   } catch (error) {
