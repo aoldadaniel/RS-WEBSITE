@@ -64,7 +64,6 @@ const API_BASE_URL = "https://rs-youtube-proxy.aoldadaniel.workers.dev/api";
 const AUTH_TOKEN_KEY = "rs-auth-token";
 let navigation = JSON.parse(JSON.stringify(sections));
 let siteData = { pages: [], tags: [], navigation };
-let navEditMode = false;
 let contentEditMode = false;
 let currentUser = null;
 let currentProfile = null;
@@ -291,7 +290,10 @@ function renderProfilePage() {
           <div class="profile-name">${escapeHtml(displayName)}</div>
           <div class="profile-sub">${escapeHtml(currentUser.email)}</div>
         </div>
-        <button type="button" class="btn ghost profile-edit-button" data-edit-profile>Edit profile</button>
+        <div class="profile-actions">
+          <button type="button" class="btn ghost" data-edit-profile>Edit profile</button>
+          <button type="button" class="btn ghost" data-auth-logout>Sign out</button>
+        </div>
       </div>
       <div class="profile-stat-grid">
         <div class="profile-stat"><strong>${totalCards}</strong><span>Cards</span></div>
@@ -304,6 +306,7 @@ function renderProfilePage() {
       <div class="profile-theme">
         <span>Color theme</span>
         <div class="theme-options">
+          <button type="button" class="chip ${theme === "system" ? "selected" : ""}" data-theme-option="system">System</button>
           <button type="button" class="chip ${theme === "night-owl" ? "selected" : ""}" data-theme-option="night-owl">Night Owl · Light</button>
           <button type="button" class="chip ${theme === "tokyo-night" ? "selected" : ""}" data-theme-option="tokyo-night">Tokyo Night · Dark</button>
         </div>
@@ -403,33 +406,87 @@ const pages = {
   },
 
   history: () => `
-    ${pageHeader("History", "Recently watched titles.")}
-    ${listBlock(["Title 1 · Today, 20:14", "Title 2 · Yesterday, 22:40", "Title 3 · Dec 23, 19:05", "Title 4 · Dec 21, 21:30"])}`,
+    ${renderComingSoon()}`,
 
   "my-subtitles": () => `
-    ${pageHeader("My Subtitles", "Subtitle files you uploaded or downloaded.")}
-    ${listBlock(["Title 1 · English · .srt", "Title 2 · Russian · .srt", "Title 3 · Kyrgyz · .vtt"])}`,
+    ${renderComingSoon()}`,
 
   instructions: () => `
-    ${pageHeader("Instructions", "How to use the platform.")}
-    <p class="placeholder-text">
-      Step-by-step guides will go here. Add a short section for each feature,
-      such as searching, saving bookmarks, changing subtitles and switching the theme.
-    </p>`,
+    ${renderComingSoon()}`,
 
   "knowledge-base": () => `
-    ${pageHeader("Knowledge Base", "Articles and learning materials.")}
-    ${listBlock(["Getting started", "Learning vocabulary with subtitles", "Grammar notes", "Frequently asked questions"])}`,
+    ${renderComingSoon()}`,
+  "coming-soon": () => renderComingSoon(),
 };
 
 /* ---------- Routing ---------- */
 const content = document.getElementById("content");
+const comingSoonPages = new Set(["history", "knowledge-base", "instructions", "my-subtitles"]);
+
+function renderComingSoon() {
+  return `
+    <section class="coming-soon-stage" aria-label="Coming soon">
+      <h1>Coming soon</h1>
+      <div class="confetti" aria-hidden="true"></div>
+      <span class="flying-owl" aria-hidden="true">🦉</span>
+    </section>`;
+}
+
+let owlAnimationFrame = null;
+
+function stopComingSoonAnimation() {
+    if (owlAnimationFrame !== null) cancelAnimationFrame(owlAnimationFrame);
+    owlAnimationFrame = null;
+}
+
+function startComingSoonAnimation() {
+    stopComingSoonAnimation();
+    const stage = content.querySelector(".coming-soon-stage");
+    const owl = stage?.querySelector(".flying-owl");
+    if (!stage || !owl) return;
+
+    const confetti = stage.querySelector(".confetti");
+    const colors = ["#7aa2f7", "#2aa198", "#f7b267", "#f28b82", "#c792ea"];
+    for (let index = 0; index < 42; index += 1) {
+      const piece = document.createElement("span");
+      piece.className = "confetti-piece";
+      piece.style.setProperty("--confetti-x", `${Math.random() * 100}%`);
+      piece.style.setProperty("--confetti-delay", `${Math.random() * 1.2}s`);
+      piece.style.setProperty("--confetti-duration", `${2 + Math.random() * 2}s`);
+      piece.style.setProperty("--confetti-color", colors[index % colors.length]);
+      confetti.appendChild(piece);
+    }
+
+    let x = Math.random() * Math.max(1, stage.clientWidth - 56);
+    let y = Math.random() * Math.max(1, stage.clientHeight - 56);
+    let velocityX = 105;
+    let velocityY = 78;
+    let previousTime = 0;
+    const animate = (time) => {
+      if (!owl.isConnected) return;
+      const elapsed = previousTime ? Math.min((time - previousTime) / 1000, 0.05) : 0;
+      previousTime = time;
+      const maxX = Math.max(0, stage.clientWidth - owl.offsetWidth);
+      const maxY = Math.max(0, stage.clientHeight - owl.offsetHeight);
+      x += velocityX * elapsed;
+      y += velocityY * elapsed;
+      if (x <= 0 || x >= maxX) velocityX *= -1;
+      if (y <= 0 || y >= maxY) velocityY *= -1;
+      x = Math.max(0, Math.min(x, maxX));
+      y = Math.max(0, Math.min(y, maxY));
+      owl.style.transform = `translate(${x}px, ${y}px) scaleX(${velocityX < 0 ? -1 : 1})`;
+      owlAnimationFrame = requestAnimationFrame(animate);
+    };
+    owlAnimationFrame = requestAnimationFrame(animate);
+}
 
 function renderPage() {
   const name = window.location.hash.replace("#", "") || "watching";
   const page = siteData.pages.find((entry) => entry.id === name);
   if (name === "profile") {
     content.innerHTML = renderProfilePage();
+  } else if (name === "coming-soon" || comingSoonPages.has(name)) {
+    content.innerHTML = renderComingSoon();
   } else if (name === "shorts" && page) {
     content.innerHTML = renderShortsPage(page);
   } else if (!page) {
@@ -443,15 +500,27 @@ function renderPage() {
     link.classList.toggle("active", link.dataset.page === name);
   });
   updateProfileAvatar();
+  if (name === "coming-soon" || comingSoonPages.has(name)) startComingSoonAnimation();
+  else stopComingSoonAnimation();
 
   closeMenu();
   window.scrollTo(0, 0);
 }
 
+document.getElementById("searchForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (window.location.hash === "#coming-soon") renderPage();
+  else window.location.hash = "#coming-soon";
+});
+
 /* Page actions */
 content.addEventListener("click", (event) => {
   if (event.target.closest("[data-open-auth]")) {
     openAuthModal("login");
+    return;
+  }
+  if (event.target.closest("[data-auth-logout]")) {
+    void handleLogout();
     return;
   }
   if (event.target.closest("#addChannelBtn")) {
@@ -560,8 +629,9 @@ function openEditor(type, options = {}) {
     fields = `${editorField("Display name", "displayName", profile.displayName || "", "text", currentUser?.email || "")}
       <label class="field"><span>Profile picture</span><input name="avatarFile" type="file" accept="image/png,image/jpeg,image/webp" /></label>
       <label class="field"><span>Theme</span><select name="theme">
+        <option value="system" ${profile.theme === "system" ? "selected" : ""}>System</option>
         <option value="night-owl" ${profile.theme === "night-owl" ? "selected" : ""}>Night Owl · Light</option>
-        <option value="tokyo-night" ${profile.theme !== "night-owl" ? "selected" : ""}>Tokyo Night · Dark</option>
+        <option value="tokyo-night" ${profile.theme === "tokyo-night" ? "selected" : ""}>Tokyo Night · Dark</option>
       </select></label>
       <label class="field checkbox-field"><input name="removeAvatar" type="checkbox" /><span>Remove current profile picture</span></label>
       <label class="field checkbox-field"><input name="autoplay" type="checkbox" ${settings.autoplay ? "checked" : ""} /><span>Autoplay next episode</span></label>
@@ -739,82 +809,55 @@ async function deleteCard(id) {
 function buildNav() {
   const nav = document.getElementById("nav");
   nav.replaceChildren();
-  nav.classList.toggle("editing", navEditMode);
+  nav.setAttribute(
+    "aria-label",
+    currentUser
+      ? "Main navigation. Press and hold a page or section, then drag to reorder."
+      : "Main navigation"
+  );
 
-  navigation.forEach((section, sectionIndex) => {
+  navigation.forEach((section) => {
     const wrapper = document.createElement("div");
     wrapper.className = "nav-section";
+    wrapper.dataset.navSection = section.id;
 
     const heading = document.createElement("div");
     heading.className = "nav-section-heading";
+    heading.dataset.navSectionHandle = section.id;
+    heading.title = currentUser ? "Press and hold, then drag to reorder this section" : "";
     const label = document.createElement("p");
     label.className = "nav-section-label";
     label.textContent = section.label;
     heading.appendChild(label);
 
-    if (navEditMode) {
-      const controls = document.createElement("span");
-      controls.className = "nav-move-controls";
-
-      for (const [direction, labelText] of [["up", "↑"], ["down", "↓"]]) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "nav-move-button";
-        button.dataset.moveSection = direction;
-        button.dataset.section = section.id;
-        button.disabled = direction === "up" ? sectionIndex === 0 : sectionIndex === navigation.length - 1;
-        button.setAttribute("aria-label", `${direction === "up" ? "Move up" : "Move down"} ${section.label} section`);
-        button.textContent = labelText;
-        controls.appendChild(button);
-      }
-
-      heading.appendChild(controls);
-    }
-
     const list = document.createElement("ul");
     list.className = "nav-list";
 
-    section.items.forEach((item, index) => {
+    section.items.forEach((item) => {
       const li = document.createElement("li");
       li.className = "nav-item";
+      li.dataset.navItem = item.page;
+      li.dataset.section = section.id;
       const link = document.createElement("a");
       link.href = `#${item.page}`;
       link.className = "nav-link";
       link.dataset.page = item.page;
+      link.title = currentUser ? "Press and hold, then drag to reorder this page" : "";
       link.innerHTML = `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${icons[item.icon] || icons.folder}</svg>`;
       const linkLabel = document.createElement("span");
       linkLabel.textContent = item.name;
       link.appendChild(linkLabel);
 
       li.appendChild(link);
-      if (navEditMode) {
-        const controls = document.createElement("span");
-        controls.className = "nav-move-controls";
-
-        for (const [direction, label] of [["up", "↑"], ["down", "↓"]]) {
-          const button = document.createElement("button");
-          button.type = "button";
-          button.className = "nav-move-button";
-          button.dataset.move = direction;
-          button.dataset.page = item.page;
-          button.dataset.section = section.id;
-          button.disabled = direction === "up" ? index === 0 : index === section.items.length - 1;
-          button.setAttribute("aria-label", `${direction === "up" ? "Move up" : "Move down"} ${item.name}`);
-          button.textContent = label;
-          controls.appendChild(button);
-        }
-
-        li.appendChild(controls);
-        const page = siteData.pages.find((entry) => entry.id === item.page);
-        if (page && !page.isSystem) {
-          const remove = document.createElement("button");
-          remove.type = "button";
-          remove.className = "nav-delete-button";
-          remove.dataset.deletePage = page.id;
-          remove.textContent = "×";
-          remove.setAttribute("aria-label", `Remove ${page.title} page`);
-          li.appendChild(remove);
-        }
+      const page = siteData.pages.find((entry) => entry.id === item.page);
+      if (currentUser && page && !page.isSystem) {
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "nav-delete-button";
+        remove.dataset.deletePage = page.id;
+        remove.textContent = "×";
+        remove.setAttribute("aria-label", `Remove ${page.title} page`);
+        li.appendChild(remove);
       }
       list.appendChild(li);
     });
@@ -824,7 +867,7 @@ function buildNav() {
     nav.appendChild(wrapper);
   });
 
-  if (navEditMode) {
+  if (currentUser) {
     const addPage = document.createElement("button");
     addPage.type = "button";
     addPage.className = "nav-add-page";
@@ -834,20 +877,20 @@ function buildNav() {
   }
 }
 
-document.getElementById("nav").addEventListener("click", (event) => {
-  const sectionButton = event.target.closest("[data-move-section]");
-  if (sectionButton) {
-    void moveNavigationSection(sectionButton.dataset.section, sectionButton.dataset.moveSection);
-    return;
-  }
-  const button = event.target.closest("[data-move]");
-  if (button) {
-    void moveNavigationItem(button.dataset.section, button.dataset.page, button.dataset.move);
+const nav = document.getElementById("nav");
+nav.addEventListener("click", (event) => {
+  if (Date.now() < suppressNavClickUntil) {
+    event.preventDefault();
+    event.stopPropagation();
     return;
   }
   const removePage = event.target.closest("[data-delete-page]");
   if (removePage) void deletePage(removePage.dataset.deletePage);
 });
+
+let pendingNavDrag = null;
+let activeNavDrag = null;
+let suppressNavClickUntil = 0;
 
 async function saveNavigation(oldNavigation) {
   try {
@@ -857,7 +900,6 @@ async function saveNavigation(oldNavigation) {
     });
     siteData.navigation = navigation;
     buildNav();
-    setSidebarStatus("Menu order saved for both accounts.");
   } catch (error) {
     navigation = oldNavigation;
     siteData.navigation = navigation;
@@ -866,57 +908,126 @@ async function saveNavigation(oldNavigation) {
   }
 }
 
-async function moveNavigationSection(sectionId, direction) {
-  if (!currentUser) {
-    deferredAuthAction = "edit-menu";
-    openAuthModal("login");
-    setSidebarStatus("Sign in to edit the shared menu.");
-    return;
-  }
-
-  const currentIndex = navigation.findIndex((section) => section.id === sectionId);
-  const nextIndex = currentIndex + (direction === "up" ? -1 : 1);
-  if (currentIndex < 0 || nextIndex < 0 || nextIndex >= navigation.length) return;
-
-  const oldNavigation = JSON.parse(JSON.stringify(navigation));
-  [navigation[currentIndex], navigation[nextIndex]] =
-    [navigation[nextIndex], navigation[currentIndex]];
-  buildNav();
-  await saveNavigation(oldNavigation);
+function clearNavDrag() {
+  clearTimeout(pendingNavDrag?.timer);
+  pendingNavDrag = null;
+  activeNavDrag = null;
+  nav.classList.remove("dragging-nav");
+  document.querySelectorAll(".nav-drop-target, .nav-dragging").forEach((element) => {
+    element.classList.remove("nav-drop-target", "nav-dragging");
+  });
 }
 
-async function moveNavigationItem(sectionId, page, direction) {
-  if (!currentUser) {
-    deferredAuthAction = "edit-menu";
-    openAuthModal("login");
-    setSidebarStatus("Sign in to edit the shared menu.");
+nav.addEventListener("pointerdown", (event) => {
+  if (!currentUser || event.button !== 0 || event.target.closest("button")) return;
+  const sectionHandle = event.target.closest("[data-nav-section-handle]");
+  const navItem = event.target.closest("[data-nav-item]");
+  const type = sectionHandle ? "section" : navItem ? "page" : null;
+  if (!type) return;
+
+  pendingNavDrag = {
+    type,
+    sectionId: type === "section" ? sectionHandle.dataset.navSectionHandle : navItem.dataset.section,
+    page: type === "page" ? navItem.dataset.navItem : null,
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    timer: setTimeout(() => {
+      if (!pendingNavDrag) return;
+      activeNavDrag = { ...pendingNavDrag };
+      nav.classList.add("dragging-nav");
+      const source = type === "section"
+        ? nav.querySelector(`[data-nav-section="${CSS.escape(activeNavDrag.sectionId)}"]`)
+        : nav.querySelector(`[data-nav-item="${CSS.escape(activeNavDrag.page)}"]`);
+      source?.classList.add("nav-dragging");
+    }, 450),
+  };
+});
+
+document.addEventListener("pointermove", (event) => {
+  if (pendingNavDrag && !activeNavDrag && event.pointerId === pendingNavDrag.pointerId) {
+    if (Math.hypot(event.clientX - pendingNavDrag.startX, event.clientY - pendingNavDrag.startY) > 10) {
+      clearNavDrag();
+    }
     return;
   }
+  if (!activeNavDrag || event.pointerId !== activeNavDrag.pointerId) return;
+  event.preventDefault();
 
-  const section = navigation.find((item) => item.id === sectionId);
-  if (!section) return;
-  const currentIndex = section.items.findIndex((item) => item.page === page);
-  const nextIndex = currentIndex + (direction === "up" ? -1 : 1);
-  if (currentIndex < 0 || nextIndex < 0 || nextIndex >= section.items.length) return;
+  document.querySelectorAll(".nav-drop-target").forEach((element) => {
+    element.classList.remove("nav-drop-target");
+  });
+  const hovered = document.elementFromPoint(event.clientX, event.clientY);
+  const target = activeNavDrag.type === "section"
+    ? hovered?.closest("[data-nav-section]")
+    : hovered?.closest("[data-nav-item], [data-nav-section]");
+  if (!target) return;
+  const targetId = activeNavDrag.type === "section"
+    ? target.dataset.navSection
+    : target.dataset.navItem || target.dataset.navSection;
+  const sourceId = activeNavDrag.type === "section" ? activeNavDrag.sectionId : activeNavDrag.page;
+  if (targetId !== sourceId) target.classList.add("nav-drop-target");
+});
 
+document.addEventListener("pointerup", (event) => {
+  if (pendingNavDrag && !activeNavDrag && event.pointerId === pendingNavDrag.pointerId) {
+    clearNavDrag();
+    return;
+  }
+  if (!activeNavDrag || event.pointerId !== activeNavDrag.pointerId) return;
+
+  const drag = activeNavDrag;
+  const targetElement = document.elementFromPoint(event.clientX, event.clientY);
   const oldNavigation = JSON.parse(JSON.stringify(navigation));
-  [section.items[currentIndex], section.items[nextIndex]] =
-    [section.items[nextIndex], section.items[currentIndex]];
-  buildNav();
-  await saveNavigation(oldNavigation);
-}
-
-document.getElementById("navEditButton").addEventListener("click", () => {
-  if (!currentUser) {
-    deferredAuthAction = "edit-menu";
-    openAuthModal("login");
-    setSidebarStatus("Sign in to edit the shared menu.");
-    return;
+  let changed = false;
+  if (drag.type === "section") {
+    const targetSectionElement = targetElement?.closest("[data-nav-section]");
+    const targetId = targetSectionElement?.dataset.navSection;
+    const sourceIndex = navigation.findIndex((section) => section.id === drag.sectionId);
+    const targetIndex = navigation.findIndex((section) => section.id === targetId);
+    if (sourceIndex >= 0 && targetIndex >= 0 && sourceIndex !== targetIndex) {
+      const [moved] = navigation.splice(sourceIndex, 1);
+      const rect = targetSectionElement.getBoundingClientRect();
+      const adjustedTargetIndex = targetIndex - (sourceIndex < targetIndex ? 1 : 0);
+      const insertAt = adjustedTargetIndex + (event.clientY > rect.top + rect.height / 2 ? 1 : 0);
+      navigation.splice(Math.min(insertAt, navigation.length), 0, moved);
+      changed = true;
+    }
+  } else {
+    const targetItemElement = targetElement?.closest("[data-nav-item]");
+    const targetSectionElement = targetItemElement?.closest("[data-nav-section]") ||
+      targetElement?.closest("[data-nav-section]");
+    const sourceSection = navigation.find((section) => section.id === drag.sectionId);
+    const targetSection = navigation.find((section) =>
+      section.id === (targetItemElement?.dataset.section || targetSectionElement?.dataset.navSection)
+    );
+    const sourceIndex = sourceSection?.items.findIndex((item) => item.page === drag.page) ?? -1;
+    const targetPage = targetItemElement?.dataset.navItem;
+    if (sourceSection && targetSection && sourceIndex >= 0 && targetPage !== drag.page) {
+      const [moved] = sourceSection.items.splice(sourceIndex, 1);
+      let insertAt = targetSection.items.length;
+      if (targetPage) {
+        const targetIndex = targetSection.items.findIndex((item) => item.page === targetPage);
+        const rect = targetItemElement.getBoundingClientRect();
+        insertAt = targetIndex + (event.clientY > rect.top + rect.height / 2 ? 1 : 0);
+      }
+      targetSection.items.splice(insertAt, 0, moved);
+      changed = true;
+    }
   }
 
-  navEditMode = !navEditMode;
-  document.getElementById("navEditButton").textContent = navEditMode ? "Done" : "Edit";
-  buildNav();
+  suppressNavClickUntil = Date.now() + 500;
+  clearNavDrag();
+  if (changed) {
+    buildNav();
+    void saveNavigation(oldNavigation);
+  }
+});
+
+document.addEventListener("pointercancel", (event) => {
+  if (event.pointerId === pendingNavDrag?.pointerId || event.pointerId === activeNavDrag?.pointerId) {
+    clearNavDrag();
+  }
 });
 
 async function deletePage(id) {
@@ -956,16 +1067,28 @@ overlay.addEventListener("click", closeMenu);
 /* ---------- Theme switcher ---------- */
 const themeToggle = document.getElementById("themeToggle");
 const root = document.documentElement;
+const systemThemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+let themePreference = "system";
 
 function applyTheme(theme) {
-  if (!["night-owl", "tokyo-night"].includes(theme)) return;
-  root.setAttribute("data-theme", theme);
+  if (!["system", "night-owl", "tokyo-night"].includes(theme)) return;
+  themePreference = theme;
+  const resolvedTheme = theme === "system"
+    ? (systemThemeQuery.matches ? "tokyo-night" : "night-owl")
+    : theme;
+  root.setAttribute("data-theme", resolvedTheme);
   try {
     localStorage.setItem("rs-theme", theme);
   } catch (e) {
     /* storage may be unavailable; theme still applies for this session */
   }
 }
+
+function applySystemThemeIfSelected() {
+  if (themePreference === "system") applyTheme("system");
+}
+
+systemThemeQuery.addEventListener("change", applySystemThemeIfSelected);
 
 themeToggle.addEventListener("click", () => {
   const next = root.getAttribute("data-theme") === "night-owl" ? "tokyo-night" : "night-owl";
@@ -993,9 +1116,7 @@ try {
 } catch (e) {
   savedTheme = null;
 }
-if (savedTheme === "night-owl" || savedTheme === "tokyo-night") {
-  applyTheme(savedTheme);
-}
+applyTheme(["system", "night-owl", "tokyo-night"].includes(savedTheme) ? savedTheme : "system");
 
 /* ---------- Shorts channels ---------- */
 
@@ -1070,7 +1191,6 @@ async function initializeSharedData() {
     }
   }
 
-  updateAuthButton();
   await refreshPublicData();
 }
 
@@ -1224,12 +1344,6 @@ function closeAuthModal() {
   authModal.hidden = true;
 }
 
-function updateAuthButton() {
-  const button = document.getElementById("authButton");
-  button.textContent = currentUser ? "Sign out" : "Sign in";
-  button.title = currentUser ? `Signed in as ${currentUser.email}` : "Sign in to edit shared data";
-}
-
 async function removeChannel(id) {
   const localChannels = loadLocalChannels();
   if (localChannels.some((channel) => channel.id === id)) {
@@ -1251,11 +1365,6 @@ async function removeChannel(id) {
     setSidebarStatus(error.message);
   }
 }
-
-document.getElementById("authButton").addEventListener("click", () => {
-  if (currentUser) void handleLogout();
-  else openAuthModal("login");
-});
 
 authModeButton.addEventListener("click", () => {
   authMode = authMode === "login" ? "register" : "login";
@@ -1292,7 +1401,6 @@ authForm.addEventListener("submit", async (event) => {
     setAuthToken(result.token);
     currentUser = result.user;
     closeAuthModal();
-    updateAuthButton();
 
     try {
       await migrateLocalChannels();
@@ -1301,11 +1409,7 @@ authForm.addEventListener("submit", async (event) => {
     }
 
     await refreshPublicData();
-    if (deferredAuthAction === "edit-menu") {
-      navEditMode = true;
-      document.getElementById("navEditButton").textContent = "Done";
-      buildNav();
-    } else if (deferredAuthAction === "add-channel") {
+    if (deferredAuthAction === "add-channel") {
       openChannelModal();
     } else if (deferredAuthAction?.type === "add-card") {
       openEditor("card", { shelfId: deferredAuthAction.shelfId });
@@ -1328,11 +1432,10 @@ async function handleLogout() {
   setAuthToken(null);
   currentUser = null;
   currentProfile = null;
-  navEditMode = false;
-  document.getElementById("navEditButton").textContent = "Edit";
-  updateAuthButton();
+  navigation = JSON.parse(JSON.stringify(sections));
   buildNav();
   renderPage();
+  await refreshPublicData();
 }
 
 channelModal.addEventListener("click", (event) => {
@@ -1425,7 +1528,6 @@ channelForm.addEventListener("submit", async (event) => {
 
 /* ---------- Init ---------- */
 buildNav();
-updateAuthButton();
 window.addEventListener("hashchange", renderPage);
 renderPage();
 void initializeSharedData();

@@ -616,13 +616,32 @@ function legacyOrderToNavigation(order) {
   return navigation;
 }
 
-async function loadNavigation(db) {
+async function loadNavigation(db, user = null) {
   const pageIds = await getPageIds(db);
+  if (user) {
+    const userSetting = await db.prepare(
+      "SELECT navigation_json FROM user_navigation WHERE user_id = ?"
+    ).bind(user.id).first();
+    if (userSetting) {
+      const navigation = JSON.parse(userSetting.navigation_json);
+      for (const section of navigation) {
+        section.items = section.items.filter((item) => pageIds.has(item.page));
+      }
+      if (!isValidNavigation(navigation, pageIds)) {
+        throw new Error("Stored navigation configuration is invalid.");
+      }
+      return navigation;
+    }
+  }
+
   const setting = await db.prepare(
     "SELECT value_json FROM app_settings WHERE key = 'navigation'"
   ).first();
   if (setting) {
     const navigation = JSON.parse(setting.value_json);
+    for (const section of navigation) {
+      section.items = section.items.filter((item) => pageIds.has(item.page));
+    }
     if (!isValidNavigation(navigation, pageIds)) {
       throw new Error("Stored navigation configuration is invalid.");
     }
@@ -641,20 +660,22 @@ async function loadNavigation(db) {
   return clone(DEFAULT_NAVIGATION);
 }
 
-function navigationSettingStatement(db, navigation) {
+function userNavigationSettingStatement(db, userId, navigation) {
   return db.prepare(
-    `INSERT INTO app_settings (key, value_json, updated_at)
-     VALUES ('navigation', ?, ?)
-     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
-  ).bind(JSON.stringify(navigation), new Date().toISOString());
+    `INSERT INTO user_navigation (user_id, navigation_json, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       navigation_json = excluded.navigation_json,
+       updated_at = excluded.updated_at`
+  ).bind(userId, JSON.stringify(navigation), new Date().toISOString());
 }
 
 async function handleNavigation(request, env, origin, user) {
   if (request.method === "GET") {
-    return jsonResponse(await loadNavigation(env.DB), 200, origin);
+    return jsonResponse(await loadNavigation(env.DB, user), 200, origin);
   }
   if (!user) {
-    return jsonResponse({ error: "Sign in to edit the shared menu." }, 401, origin);
+    return jsonResponse({ error: "Sign in to save your menu order." }, 401, origin);
   }
 
   const body = await readJson(request);
@@ -666,11 +687,11 @@ async function handleNavigation(request, env, origin, user) {
     return jsonResponse({ error: "Invalid menu configuration." }, 400, origin);
   }
 
-  await navigationSettingStatement(env.DB, navigation).run();
+  await userNavigationSettingStatement(env.DB, user.id, navigation).run();
   return jsonResponse(navigation, 200, origin);
 }
 
-async function handleSite(request, env, origin) {
+async function handleSite(request, env, origin, user = null) {
   const [pageRows, shelfRows, cardRows, tagRows] = await Promise.all([
     env.DB.prepare(
       "SELECT id, title, description, is_system, position FROM site_pages ORDER BY position, title"
@@ -730,7 +751,7 @@ async function handleSite(request, env, origin) {
     if (row.tag) card.tags.push(row.tag);
   }
 
-  const navigation = await loadNavigation(env.DB);
+  const navigation = await loadNavigation(env.DB, user);
   return jsonResponse({
     pages,
     tags: tagRows.results.map((row) => ({ id: row.id, name: row.name })),
@@ -752,8 +773,8 @@ async function getOrCreateProfile(env, user) {
 
   if (existing.theme == null) {
     await env.DB.prepare(
-      `INSERT OR IGNORE INTO user_profiles (user_id, updated_at)
-       VALUES (?, ?)`
+      `INSERT OR IGNORE INTO user_profiles (user_id, theme, updated_at)
+       VALUES (?, 'system', ?)`
     ).bind(user.id, new Date().toISOString()).run();
     return getOrCreateProfile(env, user);
   }
@@ -787,8 +808,8 @@ async function handleProfile(request, env, origin, user) {
        (body.avatarDataUrl && !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(body.avatarDataUrl)))) {
     return jsonResponse({ error: "Profile image must be a small PNG, JPEG, or WebP." }, 400, origin);
   }
-  if (body.theme != null && !["night-owl", "tokyo-night"].includes(body.theme)) {
-    return jsonResponse({ error: "Choose Night Owl or Tokyo Night." }, 400, origin);
+  if (body.theme != null && !["system", "night-owl", "tokyo-night"].includes(body.theme)) {
+    return jsonResponse({ error: "Choose System, Night Owl, or Tokyo Night." }, 400, origin);
   }
 
   const current = await getOrCreateProfile(env, user);
@@ -845,7 +866,7 @@ async function handleCreatePage(request, env, origin, user) {
     return jsonResponse({ error: "Page title must be 1–60 characters." }, 400, origin);
   }
 
-  const navigation = await loadNavigation(env.DB);
+  const navigation = await loadNavigation(env.DB, user);
   const section = navigation.find((item) => item.id === body?.sectionId);
   if (!section) return jsonResponse({ error: "Choose a valid sidebar section." }, 400, origin);
 
@@ -865,7 +886,7 @@ async function handleCreatePage(request, env, origin, user) {
       `INSERT INTO site_shelves (id, page_id, title, position, created_by, created_at)
        VALUES (?, ?, 'First shelf', 0, ?, ?)`
     ).bind(shelfId, id, user.id, now),
-    navigationSettingStatement(env.DB, navigation),
+    userNavigationSettingStatement(env.DB, user.id, navigation),
   ]);
   return jsonResponse({ id }, 201, origin);
 }
@@ -880,13 +901,13 @@ async function handleDeletePage(request, env, origin, user, id) {
     return jsonResponse({ error: "Built-in pages cannot be removed." }, 400, origin);
   }
 
-  const navigation = await loadNavigation(env.DB);
+  const navigation = await loadNavigation(env.DB, user);
   for (const section of navigation) {
     section.items = section.items.filter((item) => item.page !== id);
   }
   await env.DB.batch([
     env.DB.prepare("DELETE FROM site_pages WHERE id = ? AND is_system = 0").bind(id),
-    navigationSettingStatement(env.DB, navigation),
+    userNavigationSettingStatement(env.DB, user.id, navigation),
   ]);
   return emptyResponse(204, origin);
 }
@@ -1203,11 +1224,11 @@ export default {
       );
     }
     if (pathname === "/api/navigation" && ["GET", "PUT"].includes(request.method)) {
-      const user = request.method === "PUT" ? await getSession(request, env) : null;
+      const user = await getSession(request, env);
       return handleNavigation(request, env, origin, user);
     }
     if (pathname === "/api/site" && request.method === "GET") {
-      return handleSite(request, env, origin);
+      return handleSite(request, env, origin, await getSession(request, env));
     }
     if (pathname === "/api/profile" && ["GET", "PUT"].includes(request.method)) {
       return handleProfile(request, env, origin, await getSession(request, env));
