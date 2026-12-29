@@ -79,6 +79,11 @@ const VALID_NAV_ICONS = new Set([
   "youtube",
   "shorts",
   "folder",
+  "home",
+  "pencil",
+  "trash",
+  "chevron-up",
+  "chevron-down",
 ]);
 const API_BASE = "https://www.googleapis.com/youtube/v3";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
@@ -557,13 +562,50 @@ function isValidPageId(id) {
   return typeof id === "string" && /^[a-z0-9][a-z0-9-]{0,79}$/.test(id);
 }
 
-function isValidNavigation(navigation, pageIds) {
+function isValidNavigation(navigation, pageIds, shelfMap) {
   if (!Array.isArray(navigation) || navigation.length < 1 || navigation.length > 10) {
     return false;
   }
 
   const sectionIds = new Set();
   const pageItems = new Set();
+  const folderIds = new Set();
+  const shelfLinks = new Set();
+  let nodeCount = 0;
+  const validateNode = (node, depth = 0) => {
+    if (!node || typeof node !== "object" || depth > 12 || ++nodeCount > 300 ||
+        typeof node.name !== "string" ||
+        !node.name.trim() ||
+        node.name.length > 60 ||
+        !VALID_NAV_ICONS.has(node.icon) ||
+        (node.children != null && (!Array.isArray(node.children) || node.children.length > 60))) {
+      return false;
+    }
+
+    const children = node.children || [];
+    if (node.type === "folder") {
+      if (!/^[a-z0-9][a-z0-9-]{0,79}$/.test(node.id) || folderIds.has(node.id) ||
+          node.page != null || node.shelfId != null) {
+        return false;
+      }
+      folderIds.add(node.id);
+    } else if (node.type === "shelf") {
+      const shelf = shelfMap.get(node.shelfId);
+      if (typeof node.shelfId !== "string" || !shelf || shelf.pageId !== node.page ||
+          shelfLinks.has(node.shelfId) || children.length > 0) {
+        return false;
+      }
+      shelfLinks.add(node.shelfId);
+    } else if ((node.type == null || node.type === "page") &&
+        isValidPageId(node.page) && pageIds.has(node.page) && !pageItems.has(node.page) &&
+        node.shelfId == null) {
+      pageItems.add(node.page);
+    } else {
+      return false;
+    }
+    return children.every((child) => validateNode(child, depth + 1));
+  };
+
   for (const section of navigation) {
     if (!section || typeof section !== "object" ||
         !/^[a-z0-9][a-z0-9-]{0,39}$/.test(section.id) ||
@@ -577,19 +619,7 @@ function isValidNavigation(navigation, pageIds) {
     }
 
     sectionIds.add(section.id);
-    for (const item of section.items) {
-      if (!item || typeof item !== "object" ||
-          typeof item.name !== "string" ||
-          !item.name.trim() ||
-          item.name.length > 60 ||
-          !isValidPageId(item.page) ||
-          !pageIds.has(item.page) ||
-          !VALID_NAV_ICONS.has(item.icon) ||
-          pageItems.has(item.page)) {
-        return false;
-      }
-      pageItems.add(item.page);
-    }
+    if (!section.items.every((item) => validateNode(item))) return false;
   }
 
   const requiredPages = Object.entries(DEFAULT_NAV_ORDER)
@@ -601,6 +631,66 @@ function isValidNavigation(navigation, pageIds) {
 async function getPageIds(db) {
   const { results } = await db.prepare("SELECT id FROM site_pages").all();
   return new Set(results.map((row) => row.id));
+}
+
+async function getShelfMap(db) {
+  const { results } = await db.prepare("SELECT id, page_id, title FROM site_shelves").all();
+  return new Map(results.map((row) => [row.id, { pageId: row.page_id, title: row.title }]));
+}
+
+function cleanNavigationItems(items, pageIds, shelfMap) {
+  const cleaned = [];
+  for (const item of items) {
+    if (item.type === "shelf") {
+      const shelf = shelfMap.get(item.shelfId);
+      if (!shelf || !pageIds.has(shelf.pageId)) continue;
+      item.page = shelf.pageId;
+      item.name = shelf.title;
+      cleaned.push(item);
+      continue;
+    }
+    if (item.type === "folder") {
+      item.children = cleanNavigationItems(item.children || [], pageIds, shelfMap);
+      cleaned.push(item);
+      continue;
+    }
+    if (!pageIds.has(item.page)) {
+      cleaned.push(...cleanNavigationItems(item.children || [], pageIds, shelfMap));
+      continue;
+    }
+    item.children = cleanNavigationItems(item.children || [], pageIds, shelfMap);
+    cleaned.push(item);
+  }
+  return cleaned;
+}
+
+function findNavigationNode(navigation, type, id) {
+  const findInItems = (items) => {
+    for (const item of items) {
+      if ((type === "page" && item.page === id) || (type === "folder" && item.id === id)) {
+        return item;
+      }
+      const child = findInItems(item.children || []);
+      if (child) return child;
+    }
+    return null;
+  };
+  for (const section of navigation) {
+    const node = findInItems(section.items);
+    if (node) return node;
+  }
+  return null;
+}
+
+function removePageFromNavigation(items, pageId) {
+  return items.flatMap((item) => {
+    if (item.page === pageId && item.type !== "shelf") {
+      return removePageFromNavigation(item.children || [], pageId);
+    }
+    if (item.type === "shelf" && item.page === pageId) return [];
+    item.children = removePageFromNavigation(item.children || [], pageId);
+    return [item];
+  });
 }
 
 function legacyOrderToNavigation(order) {
@@ -618,6 +708,7 @@ function legacyOrderToNavigation(order) {
 
 async function loadNavigation(db, user = null) {
   const pageIds = await getPageIds(db);
+  const shelfMap = await getShelfMap(db);
   if (user) {
     const userSetting = await db.prepare(
       "SELECT navigation_json FROM user_navigation WHERE user_id = ?"
@@ -625,9 +716,9 @@ async function loadNavigation(db, user = null) {
     if (userSetting) {
       const navigation = JSON.parse(userSetting.navigation_json);
       for (const section of navigation) {
-        section.items = section.items.filter((item) => pageIds.has(item.page));
+        section.items = cleanNavigationItems(section.items, pageIds, shelfMap);
       }
-      if (!isValidNavigation(navigation, pageIds)) {
+      if (!isValidNavigation(navigation, pageIds, shelfMap)) {
         throw new Error("Stored navigation configuration is invalid.");
       }
       return navigation;
@@ -640,9 +731,9 @@ async function loadNavigation(db, user = null) {
   if (setting) {
     const navigation = JSON.parse(setting.value_json);
     for (const section of navigation) {
-      section.items = section.items.filter((item) => pageIds.has(item.page));
+      section.items = cleanNavigationItems(section.items, pageIds, shelfMap);
     }
-    if (!isValidNavigation(navigation, pageIds)) {
+    if (!isValidNavigation(navigation, pageIds, shelfMap)) {
       throw new Error("Stored navigation configuration is invalid.");
     }
     return navigation;
@@ -683,7 +774,11 @@ async function handleNavigation(request, env, origin, user) {
   if (!navigation && isValidNavOrder(body?.order)) {
     navigation = legacyOrderToNavigation(body.order);
   }
-  if (!isValidNavigation(navigation, await getPageIds(env.DB))) {
+  const [pageIds, shelfMap] = await Promise.all([
+    getPageIds(env.DB),
+    getShelfMap(env.DB),
+  ]);
+  if (!isValidNavigation(navigation, pageIds, shelfMap)) {
     return jsonResponse({ error: "Invalid menu configuration." }, 400, origin);
   }
 
@@ -858,6 +953,106 @@ async function handleProfile(request, env, origin, user) {
   return jsonResponse({ ...profile, email: current.email, createdAt: current.createdAt }, 200, origin);
 }
 
+async function handleUsage(request, env, origin, user) {
+  if (!user) return jsonResponse({ error: "Sign in to view your usage statistics." }, 401, origin);
+
+  if (request.method === "GET") {
+    const end = new Date();
+    const start = new Date(end);
+    start.setUTCDate(start.getUTCDate() - 29);
+    const endDate = end.toISOString().slice(0, 10);
+    const startDate = start.toISOString().slice(0, 10);
+    const [dailyRows, toolRows, pageRows] = await Promise.all([
+      env.DB.prepare(
+        `SELECT usage_date, SUM(active_seconds) AS active_seconds
+         FROM user_usage_daily
+         WHERE user_id = ? AND usage_date BETWEEN ? AND ?
+         GROUP BY usage_date`
+      ).bind(user.id, startDate, endDate).all(),
+      env.DB.prepare(
+        `SELECT tool_id, SUM(opens) AS opens, SUM(active_seconds) AS active_seconds
+         FROM user_usage_daily WHERE user_id = ?
+         GROUP BY tool_id`
+      ).bind(user.id).all(),
+      env.DB.prepare("SELECT id, title FROM site_pages").all(),
+    ]);
+
+    const dailyByDate = new Map(dailyRows.results.map((row) =>
+      [row.usage_date, row.active_seconds]
+    ));
+    const daily = [];
+    for (let offset = 0; offset < 30; offset += 1) {
+      const date = new Date(start);
+      date.setUTCDate(start.getUTCDate() + offset);
+      const dateString = date.toISOString().slice(0, 10);
+      daily.push({ date: dateString, seconds: dailyByDate.get(dateString) || 0 });
+    }
+
+    const pageNames = new Map(pageRows.results.map((row) => [row.id, row.title]));
+    const tools = toolRows.results.map((row) => ({
+      toolId: row.tool_id,
+      toolName: row.tool_id === "search" ? "Search" : pageNames.get(row.tool_id) || "Removed page",
+      opens: row.opens,
+      seconds: row.active_seconds,
+    }));
+    return jsonResponse({ daily, tools }, 200, origin);
+  }
+
+  const body = await readJson(request);
+  const toolId = body?.toolId;
+  const opens = body?.opens ?? 0;
+  const activeSeconds = body?.activeSeconds ?? 0;
+  if ((!isValidPageId(toolId) && toolId !== "search") ||
+      !Number.isInteger(opens) || opens < 0 || opens > 1 ||
+      !Number.isInteger(activeSeconds) || activeSeconds < 0 || activeSeconds > 60 ||
+      (!opens && !activeSeconds)) {
+    return jsonResponse({ error: "Invalid usage entry." }, 400, origin);
+  }
+  if (toolId !== "search" &&
+      !await env.DB.prepare("SELECT id FROM site_pages WHERE id = ?").bind(toolId).first()) {
+    return jsonResponse({ error: "Tool not found." }, 404, origin);
+  }
+
+  await env.DB.prepare(
+    `INSERT INTO user_usage_daily (user_id, usage_date, tool_id, opens, active_seconds)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(user_id, usage_date, tool_id) DO UPDATE SET
+       opens = user_usage_daily.opens + excluded.opens,
+       active_seconds = user_usage_daily.active_seconds + excluded.active_seconds`
+  ).bind(user.id, new Date().toISOString().slice(0, 10), toolId, opens, activeSeconds).run();
+  return jsonResponse({ saved: true }, 202, origin);
+}
+
+async function handleHomeTools(request, env, origin, user) {
+  if (!user) return jsonResponse({ error: "Sign in to manage favorite tools." }, 401, origin);
+
+  if (request.method === "GET") {
+    const { results } = await env.DB.prepare(
+      "SELECT page_id FROM user_home_tools WHERE user_id = ? ORDER BY position"
+    ).bind(user.id).all();
+    return jsonResponse(results.map((row) => row.page_id), 200, origin);
+  }
+
+  const body = await readJson(request);
+  const pageIds = body?.pageIds;
+  if (!Array.isArray(pageIds) || pageIds.length > 30 ||
+      pageIds.some((id) => !isValidPageId(id)) || new Set(pageIds).size !== pageIds.length) {
+    return jsonResponse({ error: "Choose up to 30 unique favorite tools." }, 400, origin);
+  }
+  const existingPageIds = await getPageIds(env.DB);
+  if (pageIds.some((id) => !existingPageIds.has(id))) {
+    return jsonResponse({ error: "One or more favorite pages no longer exist." }, 400, origin);
+  }
+
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM user_home_tools WHERE user_id = ?").bind(user.id),
+    ...pageIds.map((pageId, position) => env.DB.prepare(
+      "INSERT INTO user_home_tools (user_id, page_id, position) VALUES (?, ?, ?)"
+    ).bind(user.id, pageId, position)),
+  ]);
+  return jsonResponse(pageIds, 200, origin);
+}
+
 async function handleCreatePage(request, env, origin, user) {
   if (!user) return jsonResponse({ error: "Sign in to add a page." }, 401, origin);
   const body = await readJson(request);
@@ -870,10 +1065,24 @@ async function handleCreatePage(request, env, origin, user) {
   const section = navigation.find((item) => item.id === body?.sectionId);
   if (!section) return jsonResponse({ error: "Choose a valid sidebar section." }, 400, origin);
 
+  let destination = section.items;
+  if (body.parentType != null || body.parentId != null) {
+    if (!["page", "folder"].includes(body.parentType) ||
+        typeof body.parentId !== "string") {
+      return jsonResponse({ error: "Choose a valid parent page or folder." }, 400, origin);
+    }
+    const parent = findNavigationNode([section], body.parentType, body.parentId);
+    if (!parent) {
+      return jsonResponse({ error: "The parent page or folder was not found in this section." }, 404, origin);
+    }
+    parent.children ||= [];
+    destination = parent.children;
+  }
+
   const id = `page-${crypto.randomUUID()}`;
   const shelfId = crypto.randomUUID();
   const now = new Date().toISOString();
-  section.items.push({ name: title, icon: "folder", page: id });
+  destination.push({ type: "page", name: title, icon: "folder", page: id, children: [] });
   const position = await env.DB.prepare(
     "SELECT COALESCE(MAX(position), -1) + 1 AS position FROM site_pages"
   ).first();
@@ -903,7 +1112,7 @@ async function handleDeletePage(request, env, origin, user, id) {
 
   const navigation = await loadNavigation(env.DB, user);
   for (const section of navigation) {
-    section.items = section.items.filter((item) => item.page !== id);
+    section.items = removePageFromNavigation(section.items, id);
   }
   await env.DB.batch([
     env.DB.prepare("DELETE FROM site_pages WHERE id = ? AND is_system = 0").bind(id),
@@ -1232,6 +1441,12 @@ export default {
     }
     if (pathname === "/api/profile" && ["GET", "PUT"].includes(request.method)) {
       return handleProfile(request, env, origin, await getSession(request, env));
+    }
+    if (pathname === "/api/usage" && ["GET", "POST"].includes(request.method)) {
+      return handleUsage(request, env, origin, await getSession(request, env));
+    }
+    if (pathname === "/api/home-tools" && ["GET", "PUT"].includes(request.method)) {
+      return handleHomeTools(request, env, origin, await getSession(request, env));
     }
     if (pathname === "/api/tags" && ["GET", "POST"].includes(request.method)) {
       const user = request.method === "POST" ? await getSession(request, env) : null;

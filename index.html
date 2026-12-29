@@ -29,6 +29,7 @@
 
     <nav class="nav" id="nav" aria-label="Main navigation"></nav>
     <div class="sidebar-footer">
+      <button type="button" class="sidebar-action" id="navEditButton" hidden>Edit Menu</button>
       <p class="sidebar-status" id="sidebarStatus" aria-live="polite"></p>
     </div>
   </aside>
@@ -127,6 +128,17 @@
           <button type="submit" class="btn primary" id="editorSave">Save</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <div class="modal" id="iconPickerModal" hidden>
+    <div class="modal-backdrop" data-icon-picker-close></div>
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="iconPickerTitle">
+      <div class="modal-head">
+        <h2 id="iconPickerTitle">Choose an icon</h2>
+        <button type="button" class="close-btn" data-icon-picker-close aria-label="Close">&times;</button>
+      </div>
+      <div class="icon-picker-grid" id="iconPickerOptions"></div>
     </div>
   </div>
 

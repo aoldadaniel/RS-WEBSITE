@@ -19,6 +19,11 @@ const icons = {
   youtube: '<rect x="2" y="5" width="20" height="14" rx="4"/><path d="M10 9l5 3-5 3z"/>',
   shorts: '<rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10.5 9.5v5l4-2.5z"/>',
   folder: '<path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/>',
+  pencil: '<path d="m15 5 4 4"/><path d="M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20z"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v6M14 10v6"/>',
+  "chevron-up": '<path d="m6 14 6-6 6 6"/>',
+  "chevron-down": '<path d="m6 10 6 6 6-6"/>',
 };
 
 /* ---------- Navigation structure ---------- */
@@ -65,6 +70,11 @@ const AUTH_TOKEN_KEY = "rs-auth-token";
 let navigation = JSON.parse(JSON.stringify(sections));
 let siteData = { pages: [], tags: [], navigation };
 let contentEditMode = false;
+let navEditMode = false;
+let homeToolIds = [];
+let homeToolEditMode = false;
+let usageStats = null;
+let usageSort = { key: "opens", direction: "desc" };
 let currentUser = null;
 let currentProfile = null;
 let sharedChannels = [];
@@ -167,16 +177,148 @@ function listBlock(items) {
   return `<ul class="list">${items.map((text) => `<li>${text}</li>`).join("")}</ul>`;
 }
 
-function profileAvatarMarkup(profile = currentProfile) {
+function profileAvatarMarkup(profile = currentProfile, className = "") {
   const image = profile?.avatarDataUrl
     ? `<img src="${escapeHtml(profile.avatarDataUrl)}" alt="" />`
     : escapeHtml((profile?.displayName || profile?.email || currentUser?.email || "?").trim().charAt(0).toUpperCase());
-  return `<span class="profile-avatar">${image}</span>`;
+  return `<span class="profile-avatar ${className}">${image}</span>`;
 }
 
 function updateProfileAvatar() {
   const shortcut = document.getElementById("profileShortcut");
   if (shortcut) shortcut.innerHTML = profileAvatarMarkup();
+}
+
+function iconMarkup(name, className = "icon") {
+  return `<svg class="${className}" viewBox="0 0 24 24" aria-hidden="true">${icons[name] || icons.folder}</svg>`;
+}
+
+function formatUsageTime(seconds) {
+  const totalMinutes = Math.floor(Math.max(0, seconds) / 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return hours ? `${hours}h ${minutes}m` : `${minutes}m`;
+}
+
+function renderUsagePanels() {
+  const daily = usageStats?.daily || Array.from({ length: 30 }, (_, index) => {
+    const date = new Date();
+    date.setUTCHours(0, 0, 0, 0);
+    date.setUTCDate(date.getUTCDate() - (29 - index));
+    return { date: date.toISOString().slice(0, 10), seconds: 0 };
+  });
+  const tools = [...(usageStats?.tools || [])];
+  const maxSeconds = Math.max(60, ...daily.map((entry) => entry.seconds));
+  const dayLabels = daily.map((entry, index) => {
+    const date = new Date(`${entry.date}T00:00:00Z`);
+    const label = index % 5 === 0 || index === daily.length - 1
+      ? String(date.getUTCDate())
+      : "";
+    const height = Math.max(2, (entry.seconds / maxSeconds) * 100);
+    return `<div class="usage-day" title="${escapeHtml(date.toLocaleDateString(undefined, { timeZone: "UTC" }))}: ${escapeHtml(formatUsageTime(entry.seconds))}">
+      <div class="usage-bar-track"><span class="usage-bar" style="height:${height}%"></span></div>
+      <span class="usage-day-label">${label}</span>
+    </div>`;
+  }).join("");
+  const totalRecentSeconds = daily.reduce((total, entry) => total + entry.seconds, 0);
+  tools.sort((left, right) => {
+    const leftValue = left[usageSort.key];
+    const rightValue = right[usageSort.key];
+    const comparison = typeof leftValue === "string"
+      ? leftValue.localeCompare(rightValue)
+      : leftValue - rightValue;
+    return comparison * (usageSort.direction === "asc" ? 1 : -1);
+  });
+  const rows = tools.length
+    ? tools.map((tool) => `<tr>
+        <td>${escapeHtml(tool.toolName)}</td>
+        <td>${tool.opens}</td>
+        <td>${escapeHtml(formatUsageTime(tool.seconds))}</td>
+      </tr>`).join("")
+    : `<tr><td class="usage-empty" colspan="3">${currentUser ? "No usage recorded yet." : "Sign in to record your usage."}</td></tr>`;
+  const sortButton = (key, label) =>
+    `<button type="button" class="usage-sort" data-usage-sort="${key}" aria-label="Sort by ${label}">${label}${usageSort.key === key ? usageSort.direction === "desc" ? " ↓" : " ↑" : ""}</button>`;
+
+  return `
+    <div class="usage-panels">
+      <section class="usage-panel panel">
+        <div class="usage-panel-heading">
+          <h2>Time on RS</h2>
+          <span>Last 30 days · ${escapeHtml(formatUsageTime(totalRecentSeconds))}</span>
+        </div>
+        <div class="usage-chart" role="img" aria-label="Daily active time for the last 30 days">${dayLabels}</div>
+      </section>
+      <section class="usage-panel panel">
+        <div class="usage-panel-heading">
+          <h2>Tool usage</h2>
+          <span>All time</span>
+        </div>
+        <div class="usage-table-scroll">
+          <table class="usage-table">
+            <thead><tr>
+              <th scope="col">${sortButton("toolName", "Tool name")}</th>
+              <th scope="col">${sortButton("opens", "Times open")}</th>
+              <th scope="col">${sortButton("seconds", "Time spent")}</th>
+            </tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      </section>
+    </div>`;
+}
+
+function refreshUsagePanels() {
+  const panels = content.querySelector(".usage-panels");
+  if (panels) panels.outerHTML = renderUsagePanels();
+}
+
+async function saveHomeTools(pageIds) {
+  try {
+    homeToolIds = await apiRequest("/home-tools", {
+      method: "PUT",
+      body: { pageIds },
+    });
+    renderPage();
+  } catch (error) {
+    setSidebarStatus(error.message);
+  }
+}
+
+function findPageMenuNode(items, pageId) {
+  for (const item of items) {
+    if (item.page === pageId && item.type !== "shelf") return item;
+    const nested = findPageMenuNode(item.children || [], pageId);
+    if (nested) return nested;
+  }
+  return null;
+}
+
+function renderHomeFavorites() {
+  const tools = homeToolIds.map((id) => {
+    const page = siteData.pages.find((entry) => entry.id === id);
+    if (!page) return "";
+    const node = navigation.flatMap((section) => section.items)
+      .reduce((match, item) => match || findPageMenuNode([item], id), null);
+    return `<div class="favorite-tool-card">
+      <a href="#${escapeHtml(id)}">
+        ${iconMarkup(node?.icon || "folder", "favorite-tool-icon")}
+        <span>${escapeHtml(page.title)}</span>
+      </a>
+      ${homeToolEditMode ? `<button type="button" class="favorite-tool-remove" data-remove-home-tool="${escapeHtml(id)}" aria-label="Remove ${escapeHtml(page.title)} from favorites">&times;</button>` : ""}
+    </div>`;
+  }).join("");
+  const editAction = currentUser
+    ? `<button type="button" class="text-action" data-toggle-home-tools>${homeToolEditMode ? "Done" : "Edit"}</button>
+       <button type="button" class="btn ghost" data-add-home-tool>+ Add tool</button>`
+    : "";
+  return `
+    <section class="home-favorites">
+      <div class="shelf-heading">
+        <h2>Favorite tools</h2>
+        <div class="shelf-actions">${editAction}</div>
+      </div>
+      <div class="favorite-tool-grid">${tools || `<p class="empty-shelf">${currentUser ? "Add your favorite tools here." : "Sign in to save favorite tools."}</p>`}</div>
+    </section>`;
 }
 
 function renderCatalogCard(card) {
@@ -207,7 +349,12 @@ function renderCatalogCard(card) {
     </article>`;
 }
 
-function renderCatalogPage(page, { showHeader = true } = {}) {
+function renderCatalogPage(page, {
+  showHeader = true,
+  leadingContent = "",
+  headerTitle = page.title,
+  headerDescription = page.description,
+} = {}) {
   const editControls = currentUser
     ? `<div class="page-edit-toolbar">
          <button type="button" class="btn ghost" data-page-edit>${contentEditMode ? "Done" : "Edit shelves"}</button>
@@ -217,10 +364,10 @@ function renderCatalogPage(page, { showHeader = true } = {}) {
   const shelves = page.shelves.map((shelf, index) => {
     const shelfControls = contentEditMode && currentUser
       ? `<div class="shelf-actions">
-           <button type="button" class="text-action" data-move-shelf="up" data-shelf-id="${escapeHtml(shelf.id)}" ${index === 0 ? "disabled" : ""} aria-label="Move shelf up">↑</button>
-           <button type="button" class="text-action" data-move-shelf="down" data-shelf-id="${escapeHtml(shelf.id)}" ${index === page.shelves.length - 1 ? "disabled" : ""} aria-label="Move shelf down">↓</button>
-           <button type="button" class="text-action" data-edit-shelf="${escapeHtml(shelf.id)}">Rename</button>
-           <button type="button" class="text-action danger" data-delete-shelf="${escapeHtml(shelf.id)}">Remove</button>
+           <button type="button" class="icon-action" data-edit-shelf="${escapeHtml(shelf.id)}" aria-label="Rename shelf">${iconMarkup("pencil")}</button>
+           <button type="button" class="icon-action" data-move-shelf="up" data-shelf-id="${escapeHtml(shelf.id)}" ${index === 0 ? "disabled" : ""} aria-label="Move shelf up">${iconMarkup("chevron-up")}</button>
+           <button type="button" class="icon-action" data-move-shelf="down" data-shelf-id="${escapeHtml(shelf.id)}" ${index === page.shelves.length - 1 ? "disabled" : ""} aria-label="Move shelf down">${iconMarkup("chevron-down")}</button>
+           <button type="button" class="icon-action danger" data-delete-shelf="${escapeHtml(shelf.id)}" aria-label="Remove shelf">${iconMarkup("trash")}</button>
          </div>`
       : "";
     const cards = shelf.cards.length
@@ -228,7 +375,7 @@ function renderCatalogPage(page, { showHeader = true } = {}) {
       : `<p class="empty-shelf">This shelf is empty${contentEditMode && currentUser ? " — add a card to get started." : "."}</p>`;
     const addCard = `<button type="button" class="catalog-add-card" data-add-card="${escapeHtml(shelf.id)}">+ Add card</button>`;
     return `
-      <section class="catalog-shelf">
+      <section class="catalog-shelf" id="shelf-${escapeHtml(shelf.id)}">
         <div class="shelf-heading">
           <h2>${escapeHtml(shelf.title)}</h2>
           ${shelfControls}
@@ -242,12 +389,13 @@ function renderCatalogPage(page, { showHeader = true } = {}) {
 
   const header = showHeader
     ? `<div class="page-header page-header-row">
-         <div><h1>${escapeHtml(page.title)}</h1><p>${escapeHtml(page.description)}</p></div>
+         <div><h1>${escapeHtml(headerTitle)}</h1><p>${escapeHtml(headerDescription)}</p></div>
          ${editControls}
        </div>`
     : `<div class="page-edit-toolbar shorts-edit-toolbar">${editControls}</div>`;
   return `
     ${header}
+    ${leadingContent}
     ${shelves}
     ${empty}`;
 }
@@ -271,47 +419,27 @@ function renderProfilePage() {
       ${pageHeader("Profile", "Sign in to see your shared profile and settings.")}
       <button type="button" class="btn primary" data-open-auth>Sign in</button>`;
   }
-  const totalCards = siteData.pages.reduce(
-    (total, page) => total + page.shelves.reduce((count, shelf) => count + shelf.cards.length, 0),
-    0
-  );
-  const totalShelves = siteData.pages.reduce((total, page) => total + page.shelves.length, 0);
-  const memberSince = currentProfile?.createdAt
-    ? new Date(currentProfile.createdAt).toLocaleDateString()
-    : "—";
   const displayName = currentProfile?.displayName || currentUser.email.split("@")[0];
-  const theme = currentProfile?.theme || document.documentElement.dataset.theme;
   return `
-    ${pageHeader("Profile", "Your shared account, preferences, and activity.")}
-    <section class="profile-panel panel">
-      <div class="profile">
-        ${profileAvatarMarkup()}
-        <div>
-          <div class="profile-name">${escapeHtml(displayName)}</div>
-          <div class="profile-sub">${escapeHtml(currentUser.email)}</div>
-        </div>
+    <section class="profile-panel">
+      <header class="profile-hero">
+        ${profileAvatarMarkup(currentProfile, "profile-avatar-large")}
+        <h1 class="profile-name">${escapeHtml(displayName)}</h1>
         <div class="profile-actions">
           <button type="button" class="btn ghost" data-edit-profile>Edit profile</button>
           <button type="button" class="btn ghost" data-auth-logout>Sign out</button>
         </div>
-      </div>
-      <div class="profile-stat-grid">
-        <div class="profile-stat"><strong>${totalCards}</strong><span>Cards</span></div>
-        <div class="profile-stat"><strong>${totalShelves}</strong><span>Shelves</span></div>
-        <div class="profile-stat"><strong>${sharedChannels.length}</strong><span>Shorts channels</span></div>
-        <div class="profile-stat"><strong>${siteData.tags.length}</strong><span>Global tags</span></div>
-      </div>
-      <div class="setting-row"><span>Email</span><span class="card-meta">${escapeHtml(currentUser.email)}</span></div>
-      <div class="setting-row"><span>Member since</span><span class="card-meta">${escapeHtml(memberSince)}</span></div>
-      <div class="profile-theme">
-        <span>Color theme</span>
-        <div class="theme-options">
-          <button type="button" class="chip ${theme === "system" ? "selected" : ""}" data-theme-option="system">System</button>
-          <button type="button" class="chip ${theme === "night-owl" ? "selected" : ""}" data-theme-option="night-owl">Night Owl · Light</button>
-          <button type="button" class="chip ${theme === "tokyo-night" ? "selected" : ""}" data-theme-option="tokyo-night">Tokyo Night · Dark</button>
-        </div>
-      </div>
+      </header>
+      ${renderUsagePanels()}
     </section>`;
+}
+
+function renderHomePage(page) {
+  return renderCatalogPage(page, {
+    leadingContent: `${renderHomeFavorites()}${renderUsagePanels()}`,
+    headerTitle: "RS",
+    headerDescription: "Your favorite tools and learning space.",
+  });
 }
 
 /* ---------- Page renderers ---------- */
@@ -481,12 +609,16 @@ function startComingSoonAnimation() {
 }
 
 function renderPage() {
-  const name = window.location.hash.replace("#", "") || "watching";
+  const [route, hashQuery = ""] = window.location.hash.replace(/^#/, "").split("?");
+  const name = route || "watching";
+  const shelfTarget = new URLSearchParams(hashQuery).get("shelf");
   const page = siteData.pages.find((entry) => entry.id === name);
   if (name === "profile") {
     content.innerHTML = renderProfilePage();
   } else if (name === "coming-soon" || comingSoonPages.has(name)) {
     content.innerHTML = renderComingSoon();
+  } else if (name === "watching" && page) {
+    content.innerHTML = renderHomePage(page);
   } else if (name === "shorts" && page) {
     content.innerHTML = renderShortsPage(page);
   } else if (!page) {
@@ -502,6 +634,12 @@ function renderPage() {
   updateProfileAvatar();
   if (name === "coming-soon" || comingSoonPages.has(name)) startComingSoonAnimation();
   else stopComingSoonAnimation();
+  if (shelfTarget) {
+    requestAnimationFrame(() => {
+      document.getElementById(`shelf-${CSS.escape(shelfTarget)}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
 
   closeMenu();
   window.scrollTo(0, 0);
@@ -509,7 +647,10 @@ function renderPage() {
 
 document.getElementById("searchForm").addEventListener("submit", (event) => {
   event.preventDefault();
-  if (window.location.hash === "#coming-soon") renderPage();
+  if (window.location.hash === "#coming-soon") {
+    renderPage();
+    trackUsagePageOpen();
+  }
   else window.location.hash = "#coming-soon";
 });
 
@@ -521,6 +662,34 @@ content.addEventListener("click", (event) => {
   }
   if (event.target.closest("[data-auth-logout]")) {
     void handleLogout();
+    return;
+  }
+  const usageSortButton = event.target.closest("[data-usage-sort]");
+  if (usageSortButton) {
+    const key = usageSortButton.dataset.usageSort;
+    usageSort = {
+      key,
+      direction: usageSort.key === key && usageSort.direction === "desc" ? "asc" : "desc",
+    };
+    refreshUsagePanels();
+    return;
+  }
+  if (event.target.closest("[data-toggle-home-tools]")) {
+    homeToolEditMode = !homeToolEditMode;
+    renderPage();
+    return;
+  }
+  if (event.target.closest("[data-add-home-tool]")) {
+    if (!currentUser) {
+      openAuthModal("login");
+      return;
+    }
+    openEditor("home-tool");
+    return;
+  }
+  const removeHomeTool = event.target.closest("[data-remove-home-tool]");
+  if (removeHomeTool) {
+    void saveHomeTools(homeToolIds.filter((id) => id !== removeHomeTool.dataset.removeHomeTool));
     return;
   }
   if (event.target.closest("#addChannelBtn")) {
@@ -608,11 +777,37 @@ function openEditor(type, options = {}) {
     const sectionOptions = navigation.map((section) =>
       `<option value="${escapeHtml(section.id)}">${escapeHtml(section.label)}</option>`
     ).join("");
-    fields = `${editorField("Page name", "title", "", "text", "My collection")}
-      <label class="field"><span>Sidebar section</span><select name="sectionId">${sectionOptions}</select></label>`;
+    const placement = options.parentType
+      ? `<input type="hidden" name="sectionId" value="${escapeHtml(options.sectionId)}" />
+         <input type="hidden" name="parentType" value="${escapeHtml(options.parentType)}" />
+         <input type="hidden" name="parentId" value="${escapeHtml(options.parentId)}" />
+         <p class="card-meta">This page will be nested under ${escapeHtml(options.parentName)}.</p>`
+      : `<label class="field"><span>Menu section</span><select name="sectionId">${sectionOptions}</select></label>`;
+    fields = `${editorField("Page name", "title", "", "text", "My collection")}${placement}`;
   } else if (type === "shelf") {
     title = options.shelf ? "Rename shelf" : "Add shelf";
     fields = editorField("Shelf name", "title", options.shelf?.title || "", "text", "Favorites");
+  } else if (type === "folder") {
+    title = "Add folder";
+    fields = editorField("Folder name", "title", "", "text", "Russian study");
+  } else if (type === "shelf-shortcut") {
+    title = "Add shelf shortcut";
+    const shelves = siteData.pages.flatMap((page) =>
+      page.shelves.map((shelf) => ({ ...shelf, pageId: page.id, pageTitle: page.title }))
+    );
+    fields = shelves.length
+      ? `<label class="field"><span>Shelf</span><select name="shelfId">${shelves.map((shelf) =>
+          `<option value="${escapeHtml(shelf.id)}">${escapeHtml(shelf.pageTitle)} · ${escapeHtml(shelf.title)}</option>`
+        ).join("")}</select></label>`
+      : `<p class="placeholder-text">There are no shelves to add yet.</p>`;
+  } else if (type === "home-tool") {
+    title = "Add favorite tool";
+    const availablePages = siteData.pages.filter((page) => !homeToolIds.includes(page.id));
+    fields = availablePages.length
+      ? `<label class="field"><span>Tool</span><select name="toolId">${availablePages.map((page) =>
+          `<option value="${escapeHtml(page.id)}">${escapeHtml(page.title)}</option>`
+        ).join("")}</select></label>`
+      : `<p class="placeholder-text">All available pages are already in your favorites.</p>`;
   } else if (type === "card") {
     title = options.card ? "Edit card" : "Add card";
     const card = options.card || {};
@@ -628,11 +823,6 @@ function openEditor(type, options = {}) {
     const settings = profile.settings || {};
     fields = `${editorField("Display name", "displayName", profile.displayName || "", "text", currentUser?.email || "")}
       <label class="field"><span>Profile picture</span><input name="avatarFile" type="file" accept="image/png,image/jpeg,image/webp" /></label>
-      <label class="field"><span>Theme</span><select name="theme">
-        <option value="system" ${profile.theme === "system" ? "selected" : ""}>System</option>
-        <option value="night-owl" ${profile.theme === "night-owl" ? "selected" : ""}>Night Owl · Light</option>
-        <option value="tokyo-night" ${profile.theme === "tokyo-night" ? "selected" : ""}>Tokyo Night · Dark</option>
-      </select></label>
       <label class="field checkbox-field"><input name="removeAvatar" type="checkbox" /><span>Remove current profile picture</span></label>
       <label class="field checkbox-field"><input name="autoplay" type="checkbox" ${settings.autoplay ? "checked" : ""} /><span>Autoplay next episode</span></label>
       <label class="field checkbox-field"><input name="subtitles" type="checkbox" ${settings.subtitles ? "checked" : ""} /><span>Show subtitles by default</span></label>
@@ -642,15 +832,15 @@ function openEditor(type, options = {}) {
 
   document.getElementById("editorTitle").textContent = title;
   editorFields.innerHTML = fields;
-  editorSave.textContent = type === "page" ? "Add page" : type === "shelf" && !options.shelf
-    ? "Add shelf"
-    : type === "card" && !options.card
-      ? "Add card"
-      : "Save";
+  editorSave.textContent = type === "page" ? "Add page"
+    : type === "folder" ? "Add folder"
+      : type === "shelf-shortcut" ? "Add shortcut"
+        : type === "home-tool" ? "Add tool"
+          : type === "shelf" && !options.shelf ? "Add shelf"
+            : type === "card" && !options.card ? "Add card" : "Save";
   editorForm.reset();
   if (type === "profile") {
     editorFields.querySelector('[name="displayName"]').value = currentProfile?.displayName || "";
-    editorFields.querySelector('[name="theme"]').value = currentProfile?.theme || "tokyo-night";
     for (const setting of ["autoplay", "subtitles", "notifications", "compactCards"]) {
       editorFields.querySelector(`[name="${setting}"]`).checked = Boolean(currentProfile?.settings?.[setting]);
     }
@@ -662,6 +852,8 @@ function openEditor(type, options = {}) {
     editorFields.querySelector('[name="imageUrl"]').value = options.card.imageUrl || "";
     editorFields.querySelector('[name="targetUrl"]').value = options.card.targetUrl || "";
     editorFields.querySelector('[name="tags"]').value = (options.card.tags || []).join(", ");
+  } else if (type === "page" && options.sectionId && !options.parentType) {
+    editorFields.querySelector('[name="sectionId"]').value = options.sectionId;
   }
   editorModal.hidden = false;
   editorFields.querySelector("input,textarea,select")?.focus();
@@ -703,9 +895,55 @@ editorForm.addEventListener("submit", async (event) => {
 
   try {
     if (editorState.type === "page") {
+      const body = { title: value("title"), sectionId: value("sectionId") };
+      if (value("parentType")) {
+        body.parentType = value("parentType");
+        body.parentId = value("parentId");
+      }
       await apiRequest("/pages", {
         method: "POST",
-        body: { title: value("title"), sectionId: value("sectionId") },
+        body,
+      });
+    } else if (editorState.type === "folder") {
+      const destination = getMenuDestination(
+        editorState.sectionId,
+        editorState.parentType,
+        editorState.parentId
+      );
+      if (!destination) throw new Error("The selected menu location is no longer available.");
+      const oldNavigation = JSON.parse(JSON.stringify(navigation));
+      destination.push({
+        type: "folder",
+        id: `folder-${crypto.randomUUID()}`,
+        name: value("title"),
+        icon: "folder",
+        children: [],
+      });
+      if (!await saveNavigation(oldNavigation)) throw new Error("Could not save this folder.");
+    } else if (editorState.type === "shelf-shortcut") {
+      const shelf = siteData.pages.flatMap((page) => page.shelves)
+        .find((entry) => entry.id === value("shelfId"));
+      if (!shelf) throw new Error("That shelf is no longer available.");
+      const page = siteData.pages.find((entry) => entry.shelves.some((item) => item.id === shelf.id));
+      const destination = getMenuDestination(
+        editorState.sectionId,
+        editorState.parentType,
+        editorState.parentId
+      );
+      if (!page || !destination) throw new Error("The selected menu location is no longer available.");
+      const oldNavigation = JSON.parse(JSON.stringify(navigation));
+      destination.push({
+        type: "shelf",
+        shelfId: shelf.id,
+        page: page.id,
+        name: shelf.title,
+        icon: "bookmark",
+      });
+      if (!await saveNavigation(oldNavigation)) throw new Error("Could not save this shelf shortcut.");
+    } else if (editorState.type === "home-tool") {
+      homeToolIds = await apiRequest("/home-tools", {
+        method: "PUT",
+        body: { pageIds: [...homeToolIds, value("toolId")] },
       });
     } else if (editorState.type === "shelf") {
       if (editorState.shelf) {
@@ -745,7 +983,6 @@ editorForm.addEventListener("submit", async (event) => {
     } else if (editorState.type === "profile") {
       const body = {
         displayName: value("displayName"),
-        theme: value("theme"),
         settings: Object.fromEntries(
           ["autoplay", "subtitles", "notifications", "compactCards"]
             .map((key) => [key, data.has(key)])
@@ -806,13 +1043,174 @@ async function deleteCard(id) {
 }
 
 /* ---------- Navigation builder ---------- */
+function navigationNodeType(node) {
+  return node.type || (node.shelfId ? "shelf" : node.page ? "page" : "folder");
+}
+
+function findNavigationNodeLocation(currentNavigation, type, id) {
+  const search = (items, sectionId) => {
+    for (let index = 0; index < items.length; index += 1) {
+      const node = items[index];
+      const nodeType = navigationNodeType(node);
+      const nodeId = nodeType === "page" ? node.page : nodeType === "folder" ? node.id : node.shelfId;
+      if (nodeType === type && nodeId === id) return { node, items, index, sectionId };
+      const nested = search(node.children || [], sectionId);
+      if (nested) return nested;
+    }
+    return null;
+  };
+  for (const section of currentNavigation) {
+    const result = search(section.items, section.id);
+    if (result) return result;
+  }
+  return null;
+}
+
+function getMenuDestination(sectionId, parentType = null, parentId = null) {
+  const section = navigation.find((item) => item.id === sectionId);
+  if (!section) return null;
+  if (!parentType) return section.items;
+  const parent = findNavigationNodeLocation(navigation, parentType, parentId);
+  if (!parent || parent.sectionId !== sectionId) return null;
+  parent.node.children ||= [];
+  return parent.node.children;
+}
+
+function navItemTitle(item) {
+  if (navigationNodeType(item) === "shelf") {
+    const shelf = siteData.pages.flatMap((page) => page.shelves).find((entry) => entry.id === item.shelfId);
+    return shelf?.title || item.name;
+  }
+  if (navigationNodeType(item) === "page") {
+    return siteData.pages.find((page) => page.id === item.page)?.title || item.name;
+  }
+  return item.name;
+}
+
+function renderNavigationNode(item, sectionId) {
+  const type = navigationNodeType(item);
+  const nodeId = type === "page" ? item.page : type === "folder" ? item.id : item.shelfId;
+  const li = document.createElement("li");
+  li.className = "nav-item";
+  li.dataset.navNode = nodeId;
+  li.dataset.nodeType = type;
+  li.dataset.section = sectionId;
+
+  if (navEditMode) {
+    const iconButton = document.createElement("button");
+    iconButton.type = "button";
+    iconButton.className = "nav-icon-edit";
+    iconButton.dataset.editNavIcon = "";
+    iconButton.dataset.nodeType = type;
+    iconButton.dataset.nodeId = nodeId;
+    iconButton.setAttribute("aria-label", `Change ${navItemTitle(item)} icon`);
+    iconButton.innerHTML = iconMarkup(item.icon);
+    li.appendChild(iconButton);
+  } else {
+    const icon = document.createElement("span");
+    icon.className = "nav-item-icon";
+    icon.innerHTML = iconMarkup(item.icon);
+    li.appendChild(icon);
+  }
+
+  let link;
+  if (type === "folder") {
+    link = document.createElement("button");
+    link.type = "button";
+    link.className = "nav-link nav-folder-toggle";
+    link.dataset.toggleNavFolder = item.id;
+    link.setAttribute("aria-expanded", String(!collapsedNavFolders.has(item.id)));
+  } else {
+    link = document.createElement("a");
+    link.href = type === "shelf"
+      ? `#${item.page}?shelf=${encodeURIComponent(item.shelfId)}`
+      : `#${item.page}`;
+    link.className = "nav-link";
+    link.dataset.page = item.page;
+  }
+  const label = document.createElement("span");
+  label.textContent = navItemTitle(item);
+  link.appendChild(label);
+  li.appendChild(link);
+
+  if (navEditMode) {
+    const actions = document.createElement("span");
+    actions.className = "nav-node-actions";
+    if (type !== "shelf") {
+      const add = document.createElement("button");
+      add.type = "button";
+      add.className = "nav-node-add";
+      add.dataset.menuAdd = "";
+      add.dataset.section = sectionId;
+      add.dataset.parentType = type;
+      add.dataset.parentId = nodeId;
+      add.dataset.parentName = navItemTitle(item);
+      add.setAttribute("aria-label", `Add under ${navItemTitle(item)}`);
+      add.textContent = "+";
+      actions.appendChild(add);
+    }
+    const isCustomPage = type === "page" &&
+      siteData.pages.find((page) => page.id === item.page)?.isSystem === false;
+    if (type !== "page" || isCustomPage) {
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "nav-node-remove";
+      remove.dataset.removeMenuNode = "";
+      remove.dataset.nodeType = type;
+      remove.dataset.nodeId = nodeId;
+      remove.setAttribute("aria-label", `Remove ${navItemTitle(item)} from menu`);
+      remove.textContent = "×";
+      actions.appendChild(remove);
+    }
+    li.appendChild(actions);
+  }
+
+  const children = item.children || [];
+  const isCollapsed = type === "folder" && collapsedNavFolders.has(item.id) && !navEditMode;
+  if (children.length) {
+    const list = document.createElement("ul");
+    list.className = "nav-list nav-children";
+    list.hidden = isCollapsed;
+    for (const child of children) list.appendChild(renderNavigationNode(child, sectionId));
+    li.appendChild(list);
+  }
+  return li;
+}
+
+function showMenuAddOptions(anchor, options) {
+  document.querySelectorAll(".nav-add-popover").forEach((menu) => menu.remove());
+  const popover = document.createElement("div");
+  popover.className = "nav-add-popover";
+  for (const [type, label] of [
+    ["page", "New page"],
+    ["folder", "New folder"],
+    ["shelf-shortcut", "Add shelf shortcut"],
+  ]) {
+    const action = document.createElement("button");
+    action.type = "button";
+    action.textContent = label;
+    action.addEventListener("click", () => {
+      popover.remove();
+      openEditor(type, options);
+    });
+    popover.appendChild(action);
+  }
+  anchor.after(popover);
+}
+
 function buildNav() {
   const nav = document.getElementById("nav");
   nav.replaceChildren();
+  nav.classList.toggle("nav-editing", navEditMode);
+  const editButton = document.getElementById("navEditButton");
+  editButton.hidden = !currentUser;
+  editButton.textContent = navEditMode ? "Done" : "Edit Menu";
   nav.setAttribute(
     "aria-label",
     currentUser
-      ? "Main navigation. Press and hold a page or section, then drag to reorder."
+      ? navEditMode
+        ? "Menu editor. Drag pages to reorder or nest them."
+        : "Main navigation"
       : "Main navigation"
   );
 
@@ -830,50 +1228,33 @@ function buildNav() {
     label.textContent = section.label;
     heading.appendChild(label);
 
+    if (navEditMode) {
+      const add = document.createElement("button");
+      add.type = "button";
+      add.className = "nav-node-add nav-section-add";
+      add.dataset.menuAdd = "";
+      add.dataset.section = section.id;
+      add.setAttribute("aria-label", `Add to ${section.label}`);
+      add.textContent = "+";
+      heading.appendChild(add);
+    }
+
     const list = document.createElement("ul");
     list.className = "nav-list";
-
-    section.items.forEach((item) => {
-      const li = document.createElement("li");
-      li.className = "nav-item";
-      li.dataset.navItem = item.page;
-      li.dataset.section = section.id;
-      const link = document.createElement("a");
-      link.href = `#${item.page}`;
-      link.className = "nav-link";
-      link.dataset.page = item.page;
-      link.title = currentUser ? "Press and hold, then drag to reorder this page" : "";
-      link.innerHTML = `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${icons[item.icon] || icons.folder}</svg>`;
-      const linkLabel = document.createElement("span");
-      linkLabel.textContent = item.name;
-      link.appendChild(linkLabel);
-
-      li.appendChild(link);
-      const page = siteData.pages.find((entry) => entry.id === item.page);
-      if (currentUser && page && !page.isSystem) {
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.className = "nav-delete-button";
-        remove.dataset.deletePage = page.id;
-        remove.textContent = "×";
-        remove.setAttribute("aria-label", `Remove ${page.title} page`);
-        li.appendChild(remove);
-      }
-      list.appendChild(li);
-    });
+    section.items.forEach((item) => list.appendChild(renderNavigationNode(item, section.id)));
 
     wrapper.appendChild(heading);
     wrapper.appendChild(list);
     nav.appendChild(wrapper);
   });
 
-  if (currentUser) {
-    const addPage = document.createElement("button");
-    addPage.type = "button";
-    addPage.className = "nav-add-page";
-    addPage.textContent = "+ Add page";
-    addPage.addEventListener("click", () => openEditor("page"));
-    nav.appendChild(addPage);
+  if (currentUser && navEditMode) {
+    const addNode = document.createElement("button");
+    addNode.type = "button";
+    addNode.className = "nav-add-page";
+    addNode.dataset.addRootMenuNode = "";
+    addNode.textContent = "+ Add to menu";
+    nav.appendChild(addNode);
   }
 }
 
@@ -884,13 +1265,50 @@ nav.addEventListener("click", (event) => {
     event.stopPropagation();
     return;
   }
-  const removePage = event.target.closest("[data-delete-page]");
-  if (removePage) void deletePage(removePage.dataset.deletePage);
+  const folderToggle = event.target.closest("[data-toggle-nav-folder]");
+  if (folderToggle) {
+    const id = folderToggle.dataset.toggleNavFolder;
+    if (collapsedNavFolders.has(id)) collapsedNavFolders.delete(id);
+    else collapsedNavFolders.add(id);
+    buildNav();
+    return;
+  }
+  const iconButton = event.target.closest("[data-edit-nav-icon]");
+  if (iconButton) {
+    openIconPicker(iconButton.dataset.nodeType, iconButton.dataset.nodeId);
+    return;
+  }
+  const menuAdd = event.target.closest("[data-menu-add]");
+  if (menuAdd) {
+    showMenuAddOptions(menuAdd, {
+      sectionId: menuAdd.dataset.section,
+      parentType: menuAdd.dataset.parentType || null,
+      parentId: menuAdd.dataset.parentId || null,
+      parentName: menuAdd.dataset.parentName || "",
+    });
+    return;
+  }
+  if (event.target.closest("[data-add-root-menu-node]")) {
+    openEditor("page");
+    return;
+  }
+  const removeNode = event.target.closest("[data-remove-menu-node]");
+  if (removeNode) {
+    const oldNavigation = JSON.parse(JSON.stringify(navigation));
+    const location = findNavigationNodeLocation(navigation, removeNode.dataset.nodeType, removeNode.dataset.nodeId);
+    if (location) {
+      location.items.splice(location.index, 1, ...(location.node.children || []));
+      buildNav();
+      void saveNavigation(oldNavigation);
+    }
+    return;
+  }
 });
 
 let pendingNavDrag = null;
 let activeNavDrag = null;
 let suppressNavClickUntil = 0;
+const collapsedNavFolders = new Set();
 
 async function saveNavigation(oldNavigation) {
   try {
@@ -900,11 +1318,13 @@ async function saveNavigation(oldNavigation) {
     });
     siteData.navigation = navigation;
     buildNav();
+    return true;
   } catch (error) {
     navigation = oldNavigation;
     siteData.navigation = navigation;
     buildNav();
     setSidebarStatus(error.message);
+    return false;
   }
 }
 
@@ -919,16 +1339,16 @@ function clearNavDrag() {
 }
 
 nav.addEventListener("pointerdown", (event) => {
-  if (!currentUser || event.button !== 0 || event.target.closest("button")) return;
+  if (!currentUser || !navEditMode || event.button !== 0 || event.target.closest("button")) return;
   const sectionHandle = event.target.closest("[data-nav-section-handle]");
-  const navItem = event.target.closest("[data-nav-item]");
-  const type = sectionHandle ? "section" : navItem ? "page" : null;
+  const navItem = event.target.closest("[data-nav-node]");
+  const type = sectionHandle ? "section" : navItem ? navigationNodeType({ type: navItem.dataset.nodeType }) : null;
   if (!type) return;
 
   pendingNavDrag = {
     type,
     sectionId: type === "section" ? sectionHandle.dataset.navSectionHandle : navItem.dataset.section,
-    page: type === "page" ? navItem.dataset.navItem : null,
+    nodeId: type === "section" ? null : navItem.dataset.navNode,
     pointerId: event.pointerId,
     startX: event.clientX,
     startY: event.clientY,
@@ -938,7 +1358,7 @@ nav.addEventListener("pointerdown", (event) => {
       nav.classList.add("dragging-nav");
       const source = type === "section"
         ? nav.querySelector(`[data-nav-section="${CSS.escape(activeNavDrag.sectionId)}"]`)
-        : nav.querySelector(`[data-nav-item="${CSS.escape(activeNavDrag.page)}"]`);
+        : nav.querySelector(`[data-nav-node="${CSS.escape(activeNavDrag.nodeId)}"]`);
       source?.classList.add("nav-dragging");
     }, 450),
   };
@@ -960,12 +1380,10 @@ document.addEventListener("pointermove", (event) => {
   const hovered = document.elementFromPoint(event.clientX, event.clientY);
   const target = activeNavDrag.type === "section"
     ? hovered?.closest("[data-nav-section]")
-    : hovered?.closest("[data-nav-item], [data-nav-section]");
+    : hovered?.closest("[data-nav-node], [data-nav-section]");
   if (!target) return;
-  const targetId = activeNavDrag.type === "section"
-    ? target.dataset.navSection
-    : target.dataset.navItem || target.dataset.navSection;
-  const sourceId = activeNavDrag.type === "section" ? activeNavDrag.sectionId : activeNavDrag.page;
+  const targetId = activeNavDrag.type === "section" ? target.dataset.navSection : target.dataset.navNode;
+  const sourceId = activeNavDrag.type === "section" ? activeNavDrag.sectionId : activeNavDrag.nodeId;
   if (targetId !== sourceId) target.classList.add("nav-drop-target");
 });
 
@@ -994,25 +1412,45 @@ document.addEventListener("pointerup", (event) => {
       changed = true;
     }
   } else {
-    const targetItemElement = targetElement?.closest("[data-nav-item]");
-    const targetSectionElement = targetItemElement?.closest("[data-nav-section]") ||
-      targetElement?.closest("[data-nav-section]");
-    const sourceSection = navigation.find((section) => section.id === drag.sectionId);
-    const targetSection = navigation.find((section) =>
-      section.id === (targetItemElement?.dataset.section || targetSectionElement?.dataset.navSection)
-    );
-    const sourceIndex = sourceSection?.items.findIndex((item) => item.page === drag.page) ?? -1;
-    const targetPage = targetItemElement?.dataset.navItem;
-    if (sourceSection && targetSection && sourceIndex >= 0 && targetPage !== drag.page) {
-      const [moved] = sourceSection.items.splice(sourceIndex, 1);
-      let insertAt = targetSection.items.length;
-      if (targetPage) {
-        const targetIndex = targetSection.items.findIndex((item) => item.page === targetPage);
-        const rect = targetItemElement.getBoundingClientRect();
-        insertAt = targetIndex + (event.clientY > rect.top + rect.height / 2 ? 1 : 0);
+    const source = findNavigationNodeLocation(navigation, drag.type, drag.nodeId);
+    const targetItem = targetElement?.closest("[data-nav-node]");
+    const targetSection = targetElement?.closest("[data-nav-section]");
+    const target = targetItem
+      ? findNavigationNodeLocation(navigation, targetItem.dataset.nodeType, targetItem.dataset.navNode)
+      : null;
+    if (source && targetItem && target && !(source.items === target.items && source.index === target.index)) {
+      const isDescendant = (node, id) =>
+        (node.children || []).some((child) =>
+          (child.page || child.id || child.shelfId) === id || isDescendant(child, id)
+        );
+      if (!isDescendant(source.node, targetItem.dataset.navNode)) {
+        const rect = targetItem.getBoundingClientRect();
+        const nest = ["page", "folder"].includes(targetItem.dataset.nodeType) &&
+          event.clientX > rect.left + rect.width * 0.7;
+        source.items.splice(source.index, 1);
+        const refreshedTarget = findNavigationNodeLocation(
+          navigation,
+          targetItem.dataset.nodeType,
+          targetItem.dataset.navNode
+        );
+        if (refreshedTarget) {
+          if (nest) {
+            refreshedTarget.node.children ||= [];
+            refreshedTarget.node.children.push(source.node);
+          } else {
+            const insertIndex = refreshedTarget.index + (event.clientY > rect.top + rect.height / 2 ? 1 : 0);
+            refreshedTarget.items.splice(insertIndex, 0, source.node);
+          }
+          changed = true;
+        }
       }
-      targetSection.items.splice(insertAt, 0, moved);
-      changed = true;
+    } else if (source && targetSection) {
+      const section = navigation.find((entry) => entry.id === targetSection.dataset.navSection);
+      if (section) {
+        source.items.splice(source.index, 1);
+        section.items.push(source.node);
+        changed = true;
+      }
     }
   }
 
@@ -1028,6 +1466,61 @@ document.addEventListener("pointercancel", (event) => {
   if (event.pointerId === pendingNavDrag?.pointerId || event.pointerId === activeNavDrag?.pointerId) {
     clearNavDrag();
   }
+});
+
+document.getElementById("navEditButton").addEventListener("click", () => {
+  if (!currentUser) {
+    openAuthModal("login");
+    return;
+  }
+  navEditMode = !navEditMode;
+  buildNav();
+});
+
+const iconPickerModal = document.getElementById("iconPickerModal");
+let iconPickerTarget = null;
+
+function openIconPicker(type, id) {
+  iconPickerTarget = { type, id };
+  const choices = document.getElementById("iconPickerOptions");
+  choices.replaceChildren();
+  const iconChoices = Object.keys(icons).filter(
+    (name) => !["pencil", "trash", "chevron-up", "chevron-down"].includes(name)
+  );
+  for (const name of iconChoices) {
+    const option = document.createElement("button");
+    option.type = "button";
+    option.className = "icon-picker-option";
+    option.dataset.iconName = name;
+    option.setAttribute("aria-label", name);
+    option.title = name;
+    option.innerHTML = iconMarkup(name);
+    choices.appendChild(option);
+  }
+  iconPickerModal.hidden = false;
+}
+
+iconPickerModal.addEventListener("click", (event) => {
+  if (event.target.closest("[data-icon-picker-close]")) {
+    iconPickerModal.hidden = true;
+    iconPickerTarget = null;
+    return;
+  }
+  const option = event.target.closest("[data-icon-name]");
+  if (!option || !iconPickerTarget) return;
+  const oldNavigation = JSON.parse(JSON.stringify(navigation));
+  const location = findNavigationNodeLocation(
+    navigation,
+    iconPickerTarget.type,
+    iconPickerTarget.id
+  );
+  if (location) {
+    location.node.icon = option.dataset.iconName;
+    buildNav();
+    void saveNavigation(oldNavigation);
+  }
+  iconPickerModal.hidden = true;
+  iconPickerTarget = null;
 });
 
 async function deletePage(id) {
@@ -1150,6 +1643,127 @@ function saveLocalChannels(list) {
   }
 }
 
+function emptyUsageStats() {
+  const end = new Date();
+  end.setUTCHours(0, 0, 0, 0);
+  const start = new Date(end);
+  start.setUTCDate(start.getUTCDate() - 29);
+  const daily = Array.from({ length: 30 }, (_, index) => {
+    const date = new Date(start);
+    date.setUTCDate(start.getUTCDate() + index);
+    return { date: date.toISOString().slice(0, 10), seconds: 0 };
+  });
+  return { daily, tools: [] };
+}
+
+function currentUsageTool() {
+  const route = window.location.hash.replace(/^#/, "").split("?")[0] || "watching";
+  return route === "coming-soon" ? "search" : route;
+}
+
+function isUsagePageActive() {
+  return Boolean(currentUser) && document.visibilityState === "visible" && document.hasFocus();
+}
+
+let usageToolId = null;
+let usageTimer = null;
+let usageLastTick = 0;
+let usageActiveRemainder = 0;
+let usageWasActive = false;
+let usageErrorShown = false;
+
+function updateLocalUsage(entry) {
+  usageStats ||= emptyUsageStats();
+  const today = new Date().toISOString().slice(0, 10);
+  let todayEntry = usageStats.daily.find((item) => item.date === today);
+  if (!todayEntry) {
+    usageStats.daily.shift();
+    todayEntry = { date: today, seconds: 0 };
+    usageStats.daily.push(todayEntry);
+  }
+  let tool = usageStats.tools.find((item) => item.toolId === entry.toolId);
+  if (!tool) {
+    const page = siteData.pages.find((item) => item.id === entry.toolId);
+    tool = {
+      toolId: entry.toolId,
+      toolName: entry.toolId === "search" ? "Search" : page?.title || "Tool",
+      opens: 0,
+      seconds: 0,
+    };
+    usageStats.tools.push(tool);
+  }
+  todayEntry.seconds += entry.activeSeconds || 0;
+  tool.opens += entry.opens || 0;
+  tool.seconds += entry.activeSeconds || 0;
+}
+
+async function persistUsage(entry, keepalive = false) {
+  try {
+    await apiRequest("/usage", { method: "POST", body: entry, keepalive });
+    updateLocalUsage(entry);
+    usageErrorShown = false;
+    refreshUsagePanels();
+  } catch (error) {
+    if (!usageErrorShown) setSidebarStatus(`Usage stats could not be saved: ${error.message}`);
+    usageErrorShown = true;
+  }
+}
+
+function flushUsageTime(keepalive = false) {
+  const now = performance.now();
+  if (usageLastTick) {
+    const elapsed = Math.min(60, Math.max(0, (now - usageLastTick) / 1000));
+    if (usageWasActive && usageToolId) {
+      usageActiveRemainder += elapsed;
+      const activeSeconds = Math.floor(usageActiveRemainder);
+      if (activeSeconds > 0) {
+        usageActiveRemainder -= activeSeconds;
+        void persistUsage({ toolId: usageToolId, activeSeconds }, keepalive);
+      }
+    }
+  }
+  usageLastTick = now;
+  usageWasActive = isUsagePageActive();
+}
+
+function trackUsagePageOpen() {
+  if (!currentUser) return;
+  const nextToolId = currentUsageTool();
+  if (!siteData.pages.some((page) => page.id === nextToolId) && nextToolId !== "search") return;
+  flushUsageTime();
+  usageToolId = nextToolId;
+  usageActiveRemainder = 0;
+  void persistUsage({ toolId: usageToolId, opens: 1 });
+}
+
+function startUsageTracking() {
+  if (!currentUser) {
+    stopUsageTracking();
+    return;
+  }
+  if (usageTimer) clearInterval(usageTimer);
+  usageLastTick = 0;
+  usageToolId = null;
+  usageWasActive = false;
+  trackUsagePageOpen();
+  usageTimer = setInterval(flushUsageTime, 10_000);
+}
+
+function stopUsageTracking() {
+  flushUsageTime();
+  if (usageTimer) clearInterval(usageTimer);
+  usageTimer = null;
+  usageToolId = null;
+  usageLastTick = 0;
+  usageActiveRemainder = 0;
+  usageWasActive = false;
+}
+
+document.addEventListener("visibilitychange", () => flushUsageTime());
+window.addEventListener("focus", () => flushUsageTime());
+window.addEventListener("blur", () => flushUsageTime());
+window.addEventListener("pagehide", () => flushUsageTime(true));
+
 async function refreshPublicData() {
   try {
     const [channels, data] = await Promise.all([
@@ -1161,7 +1775,28 @@ async function refreshPublicData() {
     navigation = data.navigation;
     sharedLoadError = "";
     currentProfile = currentUser ? await apiRequest("/profile") : null;
-    if (currentProfile?.theme) applyTheme(currentProfile.theme);
+    if (currentUser) {
+      if (currentProfile?.theme) applyTheme(currentProfile.theme);
+      const [statsResult, toolsResult] = await Promise.allSettled([
+        apiRequest("/usage"),
+        apiRequest("/home-tools"),
+      ]);
+      if (statsResult.status === "fulfilled") usageStats = statsResult.value;
+      else {
+        usageStats = emptyUsageStats();
+        setSidebarStatus(`Usage stats could not be loaded: ${statsResult.reason.message}`);
+      }
+      if (toolsResult.status === "fulfilled") homeToolIds = toolsResult.value;
+      else {
+        homeToolIds = [];
+        setSidebarStatus(`Favorite tools could not be loaded: ${toolsResult.reason.message}`);
+      }
+    } else {
+      usageStats = null;
+      homeToolIds = [];
+      homeToolEditMode = false;
+      navEditMode = false;
+    }
   } catch (error) {
     sharedLoadError = `Shared collection could not be loaded: ${error.message}`;
   }
@@ -1192,6 +1827,7 @@ async function initializeSharedData() {
   }
 
   await refreshPublicData();
+  startUsageTracking();
 }
 
 function escapeHtml(value) {
@@ -1381,6 +2017,10 @@ document.addEventListener("keydown", (event) => {
     if (!channelModal.hidden) closeChannelModal();
     if (!authModal.hidden) closeAuthModal();
     if (!editorModal.hidden) closeEditor();
+    if (!iconPickerModal.hidden) {
+      iconPickerModal.hidden = true;
+      iconPickerTarget = null;
+    }
   }
 });
 
@@ -1409,6 +2049,7 @@ authForm.addEventListener("submit", async (event) => {
     }
 
     await refreshPublicData();
+    startUsageTracking();
     if (deferredAuthAction === "add-channel") {
       openChannelModal();
     } else if (deferredAuthAction?.type === "add-card") {
@@ -1424,6 +2065,7 @@ authForm.addEventListener("submit", async (event) => {
 });
 
 async function handleLogout() {
+  stopUsageTracking();
   try {
     await apiRequest("/auth/logout", { method: "POST" });
   } catch (error) {
@@ -1436,6 +2078,7 @@ async function handleLogout() {
   buildNav();
   renderPage();
   await refreshPublicData();
+  startUsageTracking();
 }
 
 channelModal.addEventListener("click", (event) => {
@@ -1528,6 +2171,10 @@ channelForm.addEventListener("submit", async (event) => {
 
 /* ---------- Init ---------- */
 buildNav();
-window.addEventListener("hashchange", renderPage);
+window.addEventListener("hashchange", () => {
+  flushUsageTime();
+  renderPage();
+  trackUsagePageOpen();
+});
 renderPage();
 void initializeSharedData();
