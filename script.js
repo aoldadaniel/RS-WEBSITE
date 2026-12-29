@@ -33,9 +33,7 @@ const sections = [
     label: "Dashboard",
     items: [
       { name: "Watching", icon: "eye", page: "watching" },
-      { name: "Profile", icon: "user", page: "profile" },
       { name: "Bookmarks", icon: "bookmark", page: "bookmarks" },
-      { name: "Settings", icon: "settings", page: "settings" },
     ],
   },
   {
@@ -325,6 +323,9 @@ function renderCatalogCard(card) {
   const media = card.imageUrl
     ? `<img src="${escapeHtml(card.imageUrl)}" alt="" loading="lazy" />`
     : `<span class="catalog-card-placeholder">${escapeHtml(card.title.charAt(0).toUpperCase())}</span>`;
+  const mediaLink = card.targetUrl
+    ? `<a class="catalog-card-media-link" href="${escapeHtml(card.targetUrl)}" target="_blank" rel="noopener">${media}</a>`
+    : media;
   const title = card.targetUrl
     ? `<a class="catalog-card-title" href="${escapeHtml(card.targetUrl)}" target="_blank" rel="noopener">${escapeHtml(card.title)}</a>`
     : `<h3 class="catalog-card-title">${escapeHtml(card.title)}</h3>`;
@@ -339,7 +340,7 @@ function renderCatalogCard(card) {
     : "";
   return `
     <article class="catalog-card">
-      <div class="catalog-card-media">${media}</div>
+      <div class="catalog-card-media">${mediaLink}</div>
       <div class="catalog-card-body">
         ${title}
         ${card.description ? `<p class="catalog-card-description">${escapeHtml(card.description)}</p>` : ""}
@@ -392,7 +393,9 @@ function renderCatalogPage(page, {
          <div><h1>${escapeHtml(headerTitle)}</h1><p>${escapeHtml(headerDescription)}</p></div>
          ${editControls}
        </div>`
-    : `<div class="page-edit-toolbar shorts-edit-toolbar">${editControls}</div>`;
+    : editControls
+      ? `<div class="page-edit-toolbar shorts-edit-toolbar">${editControls}</div>`
+      : "";
   return `
     ${header}
     ${leadingContent}
@@ -434,12 +437,15 @@ function renderProfilePage() {
     </section>`;
 }
 
-function renderHomePage(page) {
-  return renderCatalogPage(page, {
-    leadingContent: `${renderHomeFavorites()}${renderUsagePanels()}`,
-    headerTitle: "RS",
-    headerDescription: "Your favorite tools and learning space.",
-  });
+function renderHomePage() {
+  return `
+    ${pageHeader("RS", "Your favorite tools and learning space.")}
+    ${renderHomeFavorites()}
+    ${renderUsagePanels()}`;
+}
+
+function renderWatchingPage(page) {
+  return `${pages.watching()}${page ? renderCatalogPage(page, { showHeader: false }) : ""}`;
 }
 
 /* ---------- Page renderers ---------- */
@@ -610,15 +616,17 @@ function startComingSoonAnimation() {
 
 function renderPage() {
   const [route, hashQuery = ""] = window.location.hash.replace(/^#/, "").split("?");
-  const name = route || "watching";
+  const name = route || "home";
   const shelfTarget = new URLSearchParams(hashQuery).get("shelf");
   const page = siteData.pages.find((entry) => entry.id === name);
   if (name === "profile") {
     content.innerHTML = renderProfilePage();
   } else if (name === "coming-soon" || comingSoonPages.has(name)) {
     content.innerHTML = renderComingSoon();
-  } else if (name === "watching" && page) {
-    content.innerHTML = renderHomePage(page);
+  } else if (name === "home") {
+    content.innerHTML = renderHomePage();
+  } else if (name === "watching") {
+    content.innerHTML = renderWatchingPage(page);
   } else if (name === "shorts" && page) {
     content.innerHTML = renderShortsPage(page);
   } else if (!page) {
@@ -1077,6 +1085,7 @@ function getMenuDestination(sectionId, parentType = null, parentId = null) {
 }
 
 function navItemTitle(item) {
+  if (item.customName) return item.customName;
   if (navigationNodeType(item) === "shelf") {
     const shelf = siteData.pages.flatMap((page) => page.shelves).find((entry) => entry.id === item.shelfId);
     return shelf?.title || item.name;
@@ -1085,6 +1094,54 @@ function navItemTitle(item) {
     return siteData.pages.find((page) => page.id === item.page)?.title || item.name;
   }
   return item.name;
+}
+
+function makeMenuRenameInput(name, type, id) {
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "nav-inline-rename";
+  input.value = name;
+  input.maxLength = type === "section" ? 50 : 60;
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  input.dataset.navRename = "";
+  input.dataset.renameType = type;
+  input.dataset.renameId = id;
+  input.dataset.originalName = name;
+  input.setAttribute("aria-label", `Rename ${name}`);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      input.blur();
+    } else if (event.key === "Escape") {
+      input.value = input.dataset.originalName;
+      input.blur();
+    }
+  });
+  input.addEventListener("blur", () => {
+    const newName = input.value.trim();
+    const oldName = input.dataset.originalName;
+    if (!newName) {
+      input.value = oldName;
+      setSidebarStatus("Menu names cannot be empty.");
+      return;
+    }
+    if (newName === oldName) return;
+
+    const oldNavigation = JSON.parse(JSON.stringify(navigation));
+    if (type === "section") {
+      const section = navigation.find((item) => item.id === id);
+      if (!section) return;
+      section.label = newName;
+    } else {
+      const location = findNavigationNodeLocation(navigation, type, id);
+      if (!location) return;
+      if (type === "folder") location.node.name = newName;
+      else location.node.customName = newName;
+    }
+    void saveNavigation(oldNavigation);
+  });
+  return input;
 }
 
 function renderNavigationNode(item, sectionId) {
@@ -1114,7 +1171,11 @@ function renderNavigationNode(item, sectionId) {
   }
 
   let link;
-  if (type === "folder") {
+  if (navEditMode) {
+    link = document.createElement("div");
+    link.className = "nav-link nav-rename-link";
+    link.appendChild(makeMenuRenameInput(navItemTitle(item), type, nodeId));
+  } else if (type === "folder") {
     link = document.createElement("button");
     link.type = "button";
     link.className = "nav-link nav-folder-toggle";
@@ -1128,9 +1189,11 @@ function renderNavigationNode(item, sectionId) {
     link.className = "nav-link";
     link.dataset.page = item.page;
   }
-  const label = document.createElement("span");
-  label.textContent = navItemTitle(item);
-  link.appendChild(label);
+  if (!navEditMode) {
+    const label = document.createElement("span");
+    label.textContent = navItemTitle(item);
+    link.appendChild(label);
+  }
   li.appendChild(link);
 
   if (navEditMode) {
@@ -1223,9 +1286,15 @@ function buildNav() {
     heading.className = "nav-section-heading";
     heading.dataset.navSectionHandle = section.id;
     heading.title = currentUser ? "Press and hold, then drag to reorder this section" : "";
-    const label = document.createElement("p");
-    label.className = "nav-section-label";
-    label.textContent = section.label;
+    const label = navEditMode
+      ? makeMenuRenameInput(section.label, "section", section.id)
+      : document.createElement("p");
+    if (!navEditMode) {
+      label.className = "nav-section-label";
+      label.textContent = section.label;
+    } else {
+      label.classList.add("nav-section-label");
+    }
     heading.appendChild(label);
 
     if (navEditMode) {
@@ -1339,7 +1408,8 @@ function clearNavDrag() {
 }
 
 nav.addEventListener("pointerdown", (event) => {
-  if (!currentUser || !navEditMode || event.button !== 0 || event.target.closest("button")) return;
+  if (!currentUser || !navEditMode || event.button !== 0 ||
+      event.target.closest("button, .nav-inline-rename")) return;
   const sectionHandle = event.target.closest("[data-nav-section-handle]");
   const navItem = event.target.closest("[data-nav-node]");
   const type = sectionHandle ? "section" : navItem ? navigationNodeType({ type: navItem.dataset.nodeType }) : null;
@@ -1657,7 +1727,7 @@ function emptyUsageStats() {
 }
 
 function currentUsageTool() {
-  const route = window.location.hash.replace(/^#/, "").split("?")[0] || "watching";
+  const route = window.location.hash.replace(/^#/, "").split("?")[0] || "home";
   return route === "coming-soon" ? "search" : route;
 }
 
@@ -1686,7 +1756,9 @@ function updateLocalUsage(entry) {
     const page = siteData.pages.find((item) => item.id === entry.toolId);
     tool = {
       toolId: entry.toolId,
-      toolName: entry.toolId === "search" ? "Search" : page?.title || "Tool",
+      toolName: entry.toolId === "search" ? "Search"
+        : entry.toolId === "home" ? "Home"
+          : page?.title || "Tool",
       opens: 0,
       seconds: 0,
     };
@@ -1729,7 +1801,12 @@ function flushUsageTime(keepalive = false) {
 function trackUsagePageOpen() {
   if (!currentUser) return;
   const nextToolId = currentUsageTool();
-  if (!siteData.pages.some((page) => page.id === nextToolId) && nextToolId !== "search") return;
+  if (!siteData.pages.some((page) => page.id === nextToolId) &&
+      !["home", "search"].includes(nextToolId)) {
+    usageToolId = null;
+    usageActiveRemainder = 0;
+    return;
+  }
   flushUsageTime();
   usageToolId = nextToolId;
   usageActiveRemainder = 0;

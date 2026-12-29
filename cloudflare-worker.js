@@ -7,7 +7,7 @@ const ALLOWED_ORIGINS = new Set([
 
 const DEFAULT_NAV_ORDER = {
   sections: ["dashboard", "library", "other"],
-  dashboard: ["watching", "profile", "bookmarks", "settings"],
+  dashboard: ["watching", "bookmarks"],
   library: [
     "new-releases",
     "collections",
@@ -21,6 +21,7 @@ const DEFAULT_NAV_ORDER = {
   ],
   other: ["history", "my-subtitles", "instructions", "knowledge-base"],
 };
+const HIDDEN_NAV_PAGE_IDS = new Set(["profile", "settings"]);
 
 const DEFAULT_NAVIGATION = [
   {
@@ -28,9 +29,7 @@ const DEFAULT_NAVIGATION = [
     label: "Dashboard",
     items: [
       { name: "Watching", icon: "eye", page: "watching" },
-      { name: "Profile", icon: "user", page: "profile" },
       { name: "Bookmarks", icon: "bookmark", page: "bookmarks" },
-      { name: "Settings", icon: "settings", page: "settings" },
     ],
   },
   {
@@ -280,10 +279,13 @@ function isValidNavOrder(order) {
   return keys.every((key) => {
     const expected = DEFAULT_NAV_ORDER[key];
     const values = order[key];
+    const allowed = key === "dashboard"
+      ? [...expected, ...HIDDEN_NAV_PAGE_IDS]
+      : expected;
     return Array.isArray(values) &&
-      values.length === expected.length &&
-      new Set(values).size === expected.length &&
-      expected.every((page) => values.includes(page));
+      new Set(values).size === values.length &&
+      expected.every((page) => values.includes(page)) &&
+      values.every((page) => allowed.includes(page));
   });
 }
 
@@ -577,6 +579,8 @@ function isValidNavigation(navigation, pageIds, shelfMap) {
         typeof node.name !== "string" ||
         !node.name.trim() ||
         node.name.length > 60 ||
+        (node.customName != null &&
+          (typeof node.customName !== "string" || !node.customName.trim() || node.customName.length > 60)) ||
         !VALID_NAV_ICONS.has(node.icon) ||
         (node.children != null && (!Array.isArray(node.children) || node.children.length > 60))) {
       return false;
@@ -592,12 +596,14 @@ function isValidNavigation(navigation, pageIds, shelfMap) {
     } else if (node.type === "shelf") {
       const shelf = shelfMap.get(node.shelfId);
       if (typeof node.shelfId !== "string" || !shelf || shelf.pageId !== node.page ||
+          HIDDEN_NAV_PAGE_IDS.has(node.page) ||
           shelfLinks.has(node.shelfId) || children.length > 0) {
         return false;
       }
       shelfLinks.add(node.shelfId);
     } else if ((node.type == null || node.type === "page") &&
-        isValidPageId(node.page) && pageIds.has(node.page) && !pageItems.has(node.page) &&
+        isValidPageId(node.page) && pageIds.has(node.page) &&
+        !HIDDEN_NAV_PAGE_IDS.has(node.page) && !pageItems.has(node.page) &&
         node.shelfId == null) {
       pageItems.add(node.page);
     } else {
@@ -643,7 +649,7 @@ function cleanNavigationItems(items, pageIds, shelfMap) {
   for (const item of items) {
     if (item.type === "shelf") {
       const shelf = shelfMap.get(item.shelfId);
-      if (!shelf || !pageIds.has(shelf.pageId)) continue;
+      if (!shelf || !pageIds.has(shelf.pageId) || HIDDEN_NAV_PAGE_IDS.has(shelf.pageId)) continue;
       item.page = shelf.pageId;
       item.name = shelf.title;
       cleaned.push(item);
@@ -652,6 +658,10 @@ function cleanNavigationItems(items, pageIds, shelfMap) {
     if (item.type === "folder") {
       item.children = cleanNavigationItems(item.children || [], pageIds, shelfMap);
       cleaned.push(item);
+      continue;
+    }
+    if (HIDDEN_NAV_PAGE_IDS.has(item.page)) {
+      cleaned.push(...cleanNavigationItems(item.children || [], pageIds, shelfMap));
       continue;
     }
     if (!pageIds.has(item.page)) {
@@ -991,7 +1001,9 @@ async function handleUsage(request, env, origin, user) {
     const pageNames = new Map(pageRows.results.map((row) => [row.id, row.title]));
     const tools = toolRows.results.map((row) => ({
       toolId: row.tool_id,
-      toolName: row.tool_id === "search" ? "Search" : pageNames.get(row.tool_id) || "Removed page",
+      toolName: row.tool_id === "search" ? "Search"
+        : row.tool_id === "home" ? "Home"
+          : pageNames.get(row.tool_id) || "Removed page",
       opens: row.opens,
       seconds: row.active_seconds,
     }));
@@ -1008,7 +1020,7 @@ async function handleUsage(request, env, origin, user) {
       (!opens && !activeSeconds)) {
     return jsonResponse({ error: "Invalid usage entry." }, 400, origin);
   }
-  if (toolId !== "search" &&
+  if (!["home", "search"].includes(toolId) &&
       !await env.DB.prepare("SELECT id FROM site_pages WHERE id = ?").bind(toolId).first()) {
     return jsonResponse({ error: "Tool not found." }, 404, origin);
   }
