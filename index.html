@@ -4,13 +4,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>RS</title>
+  <link rel="icon" type="image/png" sizes="512x512" href="./assets/russkaya-sova.png" />
+  <link rel="apple-touch-icon" sizes="512x512" href="./assets/russkaya-sova.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Comfortaa:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <button class="menu-toggle" id="menuToggle" aria-label="Toggle menu" aria-expanded="false">
+  <button class="menu-toggle" id="menuToggle" aria-label="Toggle menu" data-i18n-aria-label="Toggle menu" aria-expanded="false">
     <span></span>
     <span></span>
     <span></span>
@@ -19,14 +21,13 @@
   <aside class="sidebar" id="sidebar">
     <div class="logo-row">
       <a href="#home" class="logo" aria-label="Home">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M3 10.5 12 3l9 7.5" />
-          <path d="M5 9.5V21h14V9.5" />
-        </svg>
-        <span>RS</span>
+        <span class="logo-monogram">RS</span>
+        <img class="logo-owl" src="./assets/russkaya-sova.png" alt="" />
+        <span class="logo-name">Russkaya Sova</span>
       </a>
     </div>
 
+    <p class="sidebar-menu-title" data-i18n="Menu">Menu</p>
     <nav class="nav" id="nav" aria-label="Main navigation"></nav>
     <div class="sidebar-footer">
       <button type="button" class="sidebar-action" id="navEditButton" hidden>Edit Menu</button>
@@ -39,22 +40,22 @@
   <div class="main">
     <header class="topbar">
       <form class="search" id="searchForm">
-        <button type="submit" class="search-submit" aria-label="Search">
+        <button type="submit" class="search-submit" aria-label="Search" data-i18n-aria-label="Search">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="11" cy="11" r="7" />
             <path d="M20 20l-3.5-3.5" />
           </svg>
         </button>
-        <input id="searchInput" type="search" placeholder="Search..." aria-label="Search" />
+        <input id="searchInput" type="search" placeholder="Search..." data-i18n-placeholder="Search..." aria-label="Search" data-i18n-aria-label="Search" />
       </form>
       <div class="topbar-actions">
-        <a href="#settings" class="settings-shortcut" aria-label="Settings" title="Settings">
+        <a href="#settings" class="settings-shortcut" aria-label="Settings" data-i18n-aria-label="Settings" title="Settings" data-i18n-title="Settings">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="12" cy="12" r="3" />
             <path d="M12 2l1.6 2.6 3-.7.6 3 2.7 1.5-1.2 2.8 1.2 2.8-2.7 1.5-.6 3-3-.7L12 22l-1.6-2.6-3 .7-.6-3-2.7-1.5 1.2-2.8-1.2-2.8 2.7-1.5.6-3 3 .7z" />
           </svg>
         </a>
-        <button class="theme-toggle" id="themeToggle" aria-label="Switch theme" title="Switch theme">
+        <button class="theme-toggle" id="themeToggle" aria-label="Switch theme" data-i18n-aria-label="Switch theme" title="Switch theme" data-i18n-title="Switch theme">
           <svg class="icon icon-sun" viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="12" cy="12" r="4" />
             <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
@@ -63,7 +64,7 @@
             <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
           </svg>
         </button>
-        <a href="#profile" class="profile-shortcut" id="profileShortcut" aria-label="Open profile"></a>
+        <a href="#profile" class="profile-shortcut" id="profileShortcut" aria-label="Open profile" data-i18n-aria-label="Open profile"></a>
       </div>
     </header>
 
@@ -74,46 +75,46 @@
     <div class="modal-backdrop" data-close></div>
     <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
       <div class="modal-head">
-        <h2 id="modalTitle">Add Shorts channel</h2>
-        <button type="button" class="close-btn" data-close aria-label="Close">&times;</button>
+        <h2 id="modalTitle" data-i18n="Add Shorts channel">Add Shorts channel</h2>
+        <button type="button" class="close-btn" data-close aria-label="Close" data-i18n-aria-label="Close">&times;</button>
       </div>
 
       <form id="channelForm" novalidate>
         <label class="field">
-          <span>Shorts link (must end with /shorts)</span>
+          <span data-i18n="Shorts link (must end with /shorts)">Shorts link (must end with /shorts)</span>
           <input name="url" type="url" placeholder="https://www.youtube.com/@channelname/shorts" />
         </label>
 
         <label class="field">
-          <span>Channel name (optional, filled automatically)</span>
-          <input name="name" type="text" placeholder="Channel name" />
+          <span data-i18n="Channel name (optional, filled automatically)">Channel name (optional, filled automatically)</span>
+          <input name="name" type="text" placeholder="Channel name" data-i18n-placeholder="Channel name" />
         </label>
 
         <label class="field">
-          <span>Description (optional, filled automatically)</span>
-          <input name="description" type="text" placeholder="What this channel is about" />
+          <span data-i18n="Description (optional, filled automatically)">Description (optional, filled automatically)</span>
+          <input name="description" type="text" placeholder="What this channel is about" data-i18n-placeholder="What this channel is about" />
         </label>
 
         <label class="field">
-          <span>Logo URL (optional, used if auto-loading fails)</span>
+          <span data-i18n="Logo URL (optional, used if auto-loading fails)">Logo URL (optional, used if auto-loading fails)</span>
           <input name="logo" type="url" placeholder="https://..." />
         </label>
 
         <div class="field">
-          <span class="field-label">Level</span>
+          <span class="field-label" data-i18n="Level">Level</span>
           <div class="chip-group" id="levelGroup"></div>
         </div>
 
         <div class="field">
-          <span class="field-label">Tags</span>
+          <span class="field-label" data-i18n="Tags">Tags</span>
           <div class="chip-group" id="tagGroup"></div>
         </div>
 
         <p class="form-error" id="formError" hidden></p>
 
         <div class="modal-actions">
-          <button type="button" class="btn ghost" data-close>Cancel</button>
-          <button type="submit" class="btn primary" id="saveBtn">Add channel</button>
+          <button type="button" class="btn ghost" data-close data-i18n="Cancel">Cancel</button>
+          <button type="submit" class="btn primary" id="saveBtn" data-i18n="Add channel">Add channel</button>
         </div>
       </form>
     </div>
@@ -130,7 +131,7 @@
         <div id="editorFields" class="editor-fields"></div>
         <p class="form-error" id="editorError" hidden></p>
         <div class="modal-actions">
-          <button type="button" class="btn ghost" data-editor-close>Cancel</button>
+          <button type="button" class="btn ghost" data-editor-close data-i18n="Cancel">Cancel</button>
           <button type="submit" class="btn primary" id="editorSave">Save</button>
         </div>
       </form>
@@ -141,8 +142,8 @@
     <div class="modal-backdrop" data-icon-picker-close></div>
     <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="iconPickerTitle">
       <div class="modal-head">
-        <h2 id="iconPickerTitle">Choose an icon</h2>
-        <button type="button" class="close-btn" data-icon-picker-close aria-label="Close">&times;</button>
+        <h2 id="iconPickerTitle" data-i18n="Choose an icon">Choose an icon</h2>
+        <button type="button" class="close-btn" data-icon-picker-close aria-label="Close" data-i18n-aria-label="Close">&times;</button>
       </div>
       <div class="icon-picker-grid" id="iconPickerOptions"></div>
     </div>
@@ -152,31 +153,31 @@
     <div class="modal-backdrop" data-auth-close></div>
     <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="authTitle">
       <div class="modal-head">
-        <h2 id="authTitle">Sign in</h2>
-        <button type="button" class="close-btn" data-auth-close aria-label="Close">&times;</button>
+        <h2 id="authTitle" data-i18n="Sign in">Sign in</h2>
+        <button type="button" class="close-btn" data-auth-close aria-label="Close" data-i18n-aria-label="Close">&times;</button>
       </div>
 
       <form id="authForm" novalidate>
         <label class="field">
-          <span>Email</span>
+          <span data-i18n="Email">Email</span>
           <input name="email" type="email" autocomplete="username" required />
         </label>
 
         <label class="field">
-          <span>Password</span>
+          <span data-i18n="Password">Password</span>
           <input name="password" type="password" autocomplete="current-password" minlength="12" required />
         </label>
 
         <label class="field" id="setupCodeField" hidden>
-          <span>Registration code</span>
+          <span data-i18n="Registration code">Registration code</span>
           <input name="setupCode" type="password" autocomplete="off" />
         </label>
 
         <p class="form-error" id="authError" hidden></p>
 
         <div class="modal-actions auth-actions">
-          <button type="button" class="btn ghost" id="authModeButton">Create account</button>
-          <button type="submit" class="btn primary" id="authSubmit">Sign in</button>
+          <button type="button" class="btn ghost" id="authModeButton" data-i18n="Create account">Create account</button>
+          <button type="submit" class="btn primary" id="authSubmit" data-i18n="Sign in">Sign in</button>
         </div>
       </form>
     </div>

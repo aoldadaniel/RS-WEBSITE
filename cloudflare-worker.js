@@ -214,6 +214,10 @@ function normalizeTagList(values, max = 12) {
   return tags;
 }
 
+function isValidHexColor(value) {
+  return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
+}
+
 async function ensureGlobalTags(db, tags, userId) {
   const uniqueTags = normalizeTagList(tags);
   if (!uniqueTags.length) return;
@@ -443,19 +447,37 @@ async function handleShorts(request, env, origin, user) {
 
   if (request.method === "GET") {
     const { results } = await env.DB.prepare(
-      `SELECT id, url, name, description, logo, subscribers, level, tags_json
-       FROM shorts_channels ORDER BY created_at DESC`
+      `SELECT cards.id, cards.target_url AS url, cards.title AS name,
+              cards.description, cards.image_url AS logo, cards.metadata_json,
+              tags.name AS tag
+       FROM catalog_cards AS cards
+       JOIN catalog_card_placements AS placements
+         ON placements.card_id = cards.id AND placements.shelf_id = 'shorts-main'
+       LEFT JOIN catalog_card_tags AS card_tags ON card_tags.card_id = cards.id
+       LEFT JOIN global_tags AS tags ON tags.id = card_tags.tag_id
+       WHERE cards.media_type = 'channel'
+       ORDER BY cards.created_at DESC, tags.normalized_name`
     ).all();
-    return jsonResponse(results.map((row) => ({
-      id: row.id,
-      url: row.url,
-      name: row.name,
-      description: row.description,
-      logo: row.logo,
-      subscribers: row.subscribers,
-      level: row.level,
-      tags: JSON.parse(row.tags_json),
-    })), 200, origin);
+    const channelById = new Map();
+    for (const row of results) {
+      let channel = channelById.get(row.id);
+      if (!channel) {
+        const metadata = JSON.parse(row.metadata_json);
+        channel = {
+          id: row.id,
+          url: row.url,
+          name: row.name,
+          description: row.description,
+          logo: row.logo,
+          subscribers: metadata.subscribers ?? null,
+          level: metadata.level || "easy",
+          tags: [],
+        };
+        channelById.set(row.id, channel);
+      }
+      if (row.tag) channel.tags.push(row.tag);
+    }
+    return jsonResponse([...channelById.values()], 200, origin);
   }
 
   if (!user) {
@@ -467,31 +489,56 @@ async function handleShorts(request, env, origin, user) {
     return jsonResponse({ error: "Invalid Shorts channel details." }, 400, origin);
   }
 
-  await ensureGlobalTags(env.DB, channel.tags, user.id);
-  const id = crypto.randomUUID();
-  const result = await env.DB.prepare(
-    `INSERT INTO shorts_channels
-       (id, url, name, description, logo, subscribers, level, tags_json, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(url) DO NOTHING`
-  ).bind(
-    id,
-    channel.url,
-    channel.name,
-    channel.description,
-    channel.logo,
-    channel.subscribers,
-    channel.level,
-    JSON.stringify(channel.tags),
-    user.id,
-    new Date().toISOString()
-  ).run();
-
-  if (!result.meta.changes) {
-    return jsonResponse({ error: "This channel is already in the shared collection." }, 409, origin);
+  const result = await saveShortsChannel(env.DB, user, channel);
+  if (!result.placed) {
+    return jsonResponse({ error: "This channel is already on the Shorts shelf." }, 409, origin);
   }
+  return jsonResponse({ ...channel, id: result.id }, result.created ? 201 : 200, origin);
+}
 
-  return jsonResponse({ ...channel, id }, 201, origin);
+async function saveShortsChannel(db, user, channel) {
+  await ensureGlobalTags(db, channel.tags, user.id);
+  const existing = await db.prepare(
+    "SELECT id FROM catalog_cards WHERE media_type = 'channel' AND target_url = ?"
+  ).bind(channel.url).first();
+  const position = await db.prepare(
+    "SELECT COALESCE(MAX(position), -1) + 1 AS position FROM catalog_card_placements WHERE shelf_id = 'shorts-main'"
+  ).first();
+  const id = existing?.id || crypto.randomUUID();
+  const tagIds = await findGlobalTagIds(db, channel.tags);
+  if (!tagIds) throw new Error("Could not save the selected tags.");
+
+  const statements = [];
+  if (!existing) {
+    const createdAt = new Date().toISOString();
+    statements.push(db.prepare(
+      `INSERT INTO catalog_cards
+         (id, shelf_id, title, description, image_url, target_url, position,
+          created_by, created_at, media_type, metadata_json)
+       VALUES (?, 'shorts-main', ?, ?, ?, ?, ?, ?, ?, 'channel', ?)`
+    ).bind(
+      id,
+      channel.name,
+      channel.description,
+      channel.logo,
+      channel.url,
+      position.position,
+      user.id,
+      createdAt,
+      JSON.stringify({ subscribers: channel.subscribers, level: channel.level })
+    ));
+    statements.push(...tagIds.map((tagId) => db.prepare(
+      "INSERT INTO catalog_card_tags (card_id, tag_id) VALUES (?, ?)"
+    ).bind(id, tagId)));
+  }
+  statements.push(db.prepare(
+    `INSERT OR IGNORE INTO catalog_card_placements
+       (card_id, shelf_id, position, created_by, created_at)
+     VALUES (?, 'shorts-main', ?, ?, ?)`
+  ).bind(id, position.position, user.id, new Date().toISOString()));
+  const results = await db.batch(statements);
+  const placementCreated = results[results.length - 1].meta.changes > 0;
+  return { id, created: !existing, placed: placementCreated };
 }
 
 async function handleImport(request, env, origin, user) {
@@ -516,27 +563,11 @@ async function handleImport(request, env, origin, user) {
   }
 
   await ensureGlobalTags(env.DB, channels.flatMap((channel) => channel.tags), user.id);
-  const statements = channels.map((channel) =>
-    env.DB.prepare(
-      `INSERT INTO shorts_channels
-         (id, url, name, description, logo, subscribers, level, tags_json, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(url) DO NOTHING`
-    ).bind(
-      crypto.randomUUID(),
-      channel.url,
-      channel.name,
-      channel.description,
-      channel.logo,
-      channel.subscribers,
-      channel.level,
-      JSON.stringify(channel.tags),
-      user.id,
-      new Date().toISOString()
-    )
-  );
-  const results = await env.DB.batch(statements);
-  const imported = results.reduce((total, result) => total + result.meta.changes, 0);
+  let imported = 0;
+  for (const channel of channels) {
+    const result = await saveShortsChannel(env.DB, user, channel);
+    if (result.placed) imported += 1;
+  }
   return jsonResponse({ imported }, 200, origin);
 }
 
@@ -548,11 +579,16 @@ async function handleDeleteShort(request, env, origin, user, id) {
     return jsonResponse({ error: "Sign in to edit the shared collection." }, 401, origin);
   }
 
-  const result = await env.DB.prepare("DELETE FROM shorts_channels WHERE id = ?")
-    .bind(id).run();
+  const result = await env.DB.prepare(
+    "DELETE FROM catalog_card_placements WHERE card_id = ? AND shelf_id = 'shorts-main'"
+  ).bind(id).run();
   if (!result.meta.changes) {
     return jsonResponse({ error: "Channel not found." }, 404, origin);
   }
+  const remaining = await env.DB.prepare(
+    "SELECT 1 FROM catalog_card_placements WHERE card_id = ? LIMIT 1"
+  ).bind(id).first();
+  if (!remaining) await env.DB.prepare("DELETE FROM catalog_cards WHERE id = ?").bind(id).run();
   return emptyResponse(204, origin);
 }
 
@@ -805,15 +841,18 @@ async function handleSite(request, env, origin, user = null) {
       "SELECT id, page_id, title, position FROM site_shelves ORDER BY page_id, position, title"
     ).all(),
     env.DB.prepare(
-      `SELECT cards.id, cards.shelf_id, cards.title, cards.description,
-              cards.image_url, cards.target_url, cards.position, tags.name AS tag
-       FROM catalog_cards AS cards
+      `SELECT placements.shelf_id, placements.position,
+              cards.id, cards.title, cards.description, cards.image_url,
+              cards.target_url, cards.media_type, cards.metadata_json,
+              tags.id AS tag_id, tags.name AS tag_name, tags.color AS tag_color
+       FROM catalog_card_placements AS placements
+       JOIN catalog_cards AS cards ON cards.id = placements.card_id
        LEFT JOIN catalog_card_tags AS card_tags ON card_tags.card_id = cards.id
        LEFT JOIN global_tags AS tags ON tags.id = card_tags.tag_id
-       ORDER BY cards.shelf_id, cards.position, cards.title`
+       ORDER BY placements.shelf_id, placements.position, cards.title, tags.normalized_name`
     ).all(),
     env.DB.prepare(
-      "SELECT id, name FROM global_tags ORDER BY normalized_name"
+      "SELECT id, name, color FROM global_tags ORDER BY normalized_name"
     ).all(),
   ]);
 
@@ -835,11 +874,12 @@ async function handleSite(request, env, origin, user = null) {
     shelfById.set(shelf.id, shelf);
   }
 
-  const cardById = new Map();
+  const placementById = new Map();
   for (const row of cardRows.results) {
     const shelf = shelfById.get(row.shelf_id);
     if (!shelf) continue;
-    let card = cardById.get(row.id);
+    const placementKey = `${row.shelf_id}:${row.id}`;
+    let card = placementById.get(placementKey);
     if (!card) {
       card = {
         id: row.id,
@@ -848,18 +888,22 @@ async function handleSite(request, env, origin, user = null) {
         imageUrl: row.image_url,
         targetUrl: row.target_url,
         position: row.position,
+        mediaType: row.media_type,
+        metadata: JSON.parse(row.metadata_json),
         tags: [],
       };
-      cardById.set(row.id, card);
+      placementById.set(placementKey, card);
       shelf.cards.push(card);
     }
-    if (row.tag) card.tags.push(row.tag);
+    if (row.tag_id) {
+      card.tags.push({ id: row.tag_id, name: row.tag_name, color: row.tag_color });
+    }
   }
 
   const navigation = await loadNavigation(env.DB, user);
   return jsonResponse({
     pages,
-    tags: tagRows.results.map((row) => ({ id: row.id, name: row.name })),
+    tags: tagRows.results.map((row) => ({ id: row.id, name: row.name, color: row.color })),
     navigation,
   }, 200, origin);
 }
@@ -924,7 +968,11 @@ async function handleProfile(request, env, origin, user) {
       return jsonResponse({ error: "Invalid profile settings." }, 400, origin);
     }
     for (const [key, value] of Object.entries(body.settings)) {
-      if (!["autoplay", "subtitles", "notifications", "compactCards"].includes(key) ||
+      if (key === "language") {
+        if (!["en", "ru", "it", "es"].includes(value)) {
+          return jsonResponse({ error: "Choose English, Russian, Italian, or Spanish." }, 400, origin);
+        }
+      } else if (!["autoplay", "subtitles", "notifications", "compactCards", "reducedMotion"].includes(key) ||
           typeof value !== "boolean") {
         return jsonResponse({ error: "Invalid profile settings." }, 400, origin);
       }
@@ -1122,14 +1170,43 @@ async function handleDeletePage(request, env, origin, user, id) {
     return jsonResponse({ error: "Built-in pages cannot be removed." }, 400, origin);
   }
 
+  const fallbackShelf = await env.DB.prepare(
+    "SELECT id FROM site_shelves WHERE page_id != ? ORDER BY page_id, position LIMIT 1"
+  ).bind(id).first();
+  if (!fallbackShelf) {
+    return jsonResponse({ error: "Keep at least one shelf outside this page before removing it." }, 400, origin);
+  }
+  const { results: affectedRows } = await env.DB.prepare(
+    `SELECT DISTINCT cards.id
+     FROM catalog_cards AS cards
+     LEFT JOIN catalog_card_placements AS placements ON placements.card_id = cards.id
+     LEFT JOIN site_shelves AS shelves ON shelves.id = placements.shelf_id
+     WHERE cards.shelf_id IN (SELECT id FROM site_shelves WHERE page_id = ?)
+        OR shelves.page_id = ?`
+  ).bind(id, id).all();
+  const affectedCardIds = affectedRows.map((row) => row.id);
   const navigation = await loadNavigation(env.DB, user);
   for (const section of navigation) {
     section.items = removePageFromNavigation(section.items, id);
   }
   await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE catalog_cards SET shelf_id = ? WHERE shelf_id IN (SELECT id FROM site_shelves WHERE page_id = ?)"
+    ).bind(fallbackShelf.id, id),
     env.DB.prepare("DELETE FROM site_pages WHERE id = ? AND is_system = 0").bind(id),
     userNavigationSettingStatement(env.DB, user.id, navigation),
   ]);
+  if (affectedCardIds.length) {
+    const placeholders = affectedCardIds.map(() => "?").join(", ");
+    await env.DB.prepare(
+      `DELETE FROM catalog_cards
+       WHERE id IN (${placeholders})
+         AND NOT EXISTS (
+           SELECT 1 FROM catalog_card_placements
+           WHERE catalog_card_placements.card_id = catalog_cards.id
+         )`
+    ).bind(...affectedCardIds).run();
+  }
   return emptyResponse(204, origin);
 }
 
@@ -1192,9 +1269,37 @@ async function handleUpdateShelf(request, env, origin, user, id) {
 
 async function handleDeleteShelf(request, env, origin, user, id) {
   if (!user) return jsonResponse({ error: "Sign in to remove shelves." }, 401, origin);
+  const shelf = await env.DB.prepare("SELECT page_id FROM site_shelves WHERE id = ?").bind(id).first();
+  if (!shelf) return jsonResponse({ error: "Shelf not found." }, 404, origin);
+  const fallbackShelf = await env.DB.prepare(
+    "SELECT id FROM site_shelves WHERE id != ? ORDER BY page_id, position LIMIT 1"
+  ).bind(id).first();
+  if (!fallbackShelf) {
+    return jsonResponse({ error: "Keep at least one shelf before removing this one." }, 400, origin);
+  }
+  const { results: affectedRows } = await env.DB.prepare(
+    `SELECT DISTINCT cards.id
+     FROM catalog_cards AS cards
+     LEFT JOIN catalog_card_placements AS placements ON placements.card_id = cards.id
+     WHERE cards.shelf_id = ? OR placements.shelf_id = ?`
+  ).bind(id, id).all();
+  const affectedCardIds = affectedRows.map((row) => row.id);
+  await env.DB.prepare("UPDATE catalog_cards SET shelf_id = ? WHERE shelf_id = ?")
+    .bind(fallbackShelf.id, id).run();
   const result = await env.DB.prepare("DELETE FROM site_shelves WHERE id = ?")
     .bind(id).run();
   if (!result.meta.changes) return jsonResponse({ error: "Shelf not found." }, 404, origin);
+  if (affectedCardIds.length) {
+    const placeholders = affectedCardIds.map(() => "?").join(", ");
+    await env.DB.prepare(
+      `DELETE FROM catalog_cards
+       WHERE id IN (${placeholders})
+         AND NOT EXISTS (
+           SELECT 1 FROM catalog_card_placements
+           WHERE catalog_card_placements.card_id = catalog_cards.id
+         )`
+    ).bind(...affectedCardIds).run();
+  }
   return emptyResponse(204, origin);
 }
 
@@ -1206,6 +1311,20 @@ function normalizeCatalogCard(input) {
   const imageUrl = typeof input.imageUrl === "string" ? input.imageUrl.trim() : "";
   const targetUrl = typeof input.targetUrl === "string" ? input.targetUrl.trim() : "";
   const tags = normalizeTagList(input.tags);
+  const mediaTypes = ["general", "channel", "video", "movie", "series"];
+  if (input.mediaType != null && !mediaTypes.includes(input.mediaType)) return null;
+  const mediaType = input.mediaType || "general";
+  const sourceMetadata = input.metadata && typeof input.metadata === "object" &&
+      !Array.isArray(input.metadata)
+    ? input.metadata
+    : {};
+  const subscribers = Number.isSafeInteger(sourceMetadata.subscribers) && sourceMetadata.subscribers >= 0
+    ? sourceMetadata.subscribers
+    : null;
+  const level = ["easy", "medium", "hard"].includes(sourceMetadata.level)
+    ? sourceMetadata.level
+    : "easy";
+  const metadata = mediaType === "channel" ? { subscribers, level } : {};
   if (!title || title.length > 120 || tags.length > 12) return null;
   for (const url of [imageUrl, targetUrl]) {
     if (!url) continue;
@@ -1215,7 +1334,7 @@ function normalizeCatalogCard(input) {
       return null;
     }
   }
-  return { title, description, imageUrl, targetUrl, tags };
+  return { title, description, imageUrl, targetUrl, tags, mediaType, metadata };
 }
 
 async function findGlobalTagIds(db, names) {
@@ -1240,19 +1359,21 @@ async function handleCreateCard(request, env, origin, user) {
   const shelf = await env.DB.prepare("SELECT id FROM site_shelves WHERE id = ?")
     .bind(body.shelfId).first();
   if (!shelf) return jsonResponse({ error: "Shelf not found." }, 404, origin);
+  await ensureGlobalTags(env.DB, card.tags, user.id);
   const tagIds = await findGlobalTagIds(env.DB, card.tags);
   if (!tagIds) {
-    return jsonResponse({ error: "Add each tag to the shared tag list first." }, 400, origin);
+    return jsonResponse({ error: "Could not save the selected tags." }, 400, origin);
   }
   const position = await env.DB.prepare(
-    "SELECT COALESCE(MAX(position), -1) + 1 AS position FROM catalog_cards WHERE shelf_id = ?"
+    "SELECT COALESCE(MAX(position), -1) + 1 AS position FROM catalog_card_placements WHERE shelf_id = ?"
   ).bind(body.shelfId).first();
   const id = crypto.randomUUID();
   const statements = [
     env.DB.prepare(
       `INSERT INTO catalog_cards
-         (id, shelf_id, title, description, image_url, target_url, position, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         (id, shelf_id, title, description, image_url, target_url, position,
+          created_by, created_at, media_type, metadata_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
       id,
       body.shelfId,
@@ -1262,8 +1383,15 @@ async function handleCreateCard(request, env, origin, user) {
       card.targetUrl,
       position.position,
       user.id,
-      new Date().toISOString()
+      new Date().toISOString(),
+      card.mediaType,
+      JSON.stringify(card.metadata)
     ),
+    env.DB.prepare(
+      `INSERT INTO catalog_card_placements
+         (card_id, shelf_id, position, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?)`
+    ).bind(id, body.shelfId, position.position, user.id, new Date().toISOString()),
     ...tagIds.map((tagId) => env.DB.prepare(
       "INSERT INTO catalog_card_tags (card_id, tag_id) VALUES (?, ?)"
     ).bind(id, tagId)),
@@ -1280,16 +1408,26 @@ async function handleUpdateCard(request, env, origin, user, id) {
   const existing = await env.DB.prepare("SELECT id FROM catalog_cards WHERE id = ?")
     .bind(id).first();
   if (!existing) return jsonResponse({ error: "Card not found." }, 404, origin);
+  await ensureGlobalTags(env.DB, card.tags, user.id);
   const tagIds = await findGlobalTagIds(env.DB, card.tags);
   if (!tagIds) {
-    return jsonResponse({ error: "Add each tag to the shared tag list first." }, 400, origin);
+    return jsonResponse({ error: "Could not save the selected tags." }, 400, origin);
   }
   const statements = [
     env.DB.prepare(
       `UPDATE catalog_cards
-       SET title = ?, description = ?, image_url = ?, target_url = ?
+       SET title = ?, description = ?, image_url = ?, target_url = ?,
+           media_type = ?, metadata_json = ?
        WHERE id = ?`
-    ).bind(card.title, card.description, card.imageUrl, card.targetUrl, id),
+    ).bind(
+      card.title,
+      card.description,
+      card.imageUrl,
+      card.targetUrl,
+      card.mediaType,
+      JSON.stringify(card.metadata),
+      id
+    ),
     env.DB.prepare("DELETE FROM catalog_card_tags WHERE card_id = ?").bind(id),
     ...tagIds.map((tagId) => env.DB.prepare(
       "INSERT INTO catalog_card_tags (card_id, tag_id) VALUES (?, ?)"
@@ -1307,10 +1445,92 @@ async function handleDeleteCard(request, env, origin, user, id) {
   return emptyResponse(204, origin);
 }
 
+async function handleCreatePlacement(request, env, origin, user) {
+  if (!user) return jsonResponse({ error: "Sign in to place cards." }, 401, origin);
+  const body = await readJson(request);
+  if (!body || typeof body.cardId !== "string" || !isValidPageId(body.shelfId)) {
+    return jsonResponse({ error: "Choose a card and a destination shelf." }, 400, origin);
+  }
+  const [card, shelf, existing] = await Promise.all([
+    env.DB.prepare("SELECT id FROM catalog_cards WHERE id = ?").bind(body.cardId).first(),
+    env.DB.prepare("SELECT id FROM site_shelves WHERE id = ?").bind(body.shelfId).first(),
+    env.DB.prepare(
+      "SELECT card_id FROM catalog_card_placements WHERE card_id = ? AND shelf_id = ?"
+    ).bind(body.cardId, body.shelfId).first(),
+  ]);
+  if (!card) return jsonResponse({ error: "Card not found." }, 404, origin);
+  if (!shelf) return jsonResponse({ error: "Shelf not found." }, 404, origin);
+  if (existing) return jsonResponse({ linked: false }, 200, origin);
+
+  const position = await env.DB.prepare(
+    "SELECT COALESCE(MAX(position), -1) + 1 AS position FROM catalog_card_placements WHERE shelf_id = ?"
+  ).bind(body.shelfId).first();
+  await env.DB.prepare(
+    `INSERT INTO catalog_card_placements
+       (card_id, shelf_id, position, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?)`
+  ).bind(
+    body.cardId,
+    body.shelfId,
+    position.position,
+    user.id,
+    new Date().toISOString()
+  ).run();
+  return jsonResponse({ linked: true }, 201, origin);
+}
+
+async function handleDeletePlacement(request, env, origin, user) {
+  if (!user) return jsonResponse({ error: "Sign in to remove cards from shelves." }, 401, origin);
+  const body = await readJson(request);
+  if (!body || typeof body.cardId !== "string" || !isValidPageId(body.shelfId)) {
+    return jsonResponse({ error: "Choose a card and its shelf." }, 400, origin);
+  }
+  const result = await env.DB.prepare(
+    "DELETE FROM catalog_card_placements WHERE card_id = ? AND shelf_id = ?"
+  ).bind(body.cardId, body.shelfId).run();
+  if (!result.meta.changes) {
+    return jsonResponse({ error: "Card placement not found." }, 404, origin);
+  }
+  const remaining = await env.DB.prepare(
+    "SELECT 1 FROM catalog_card_placements WHERE card_id = ? LIMIT 1"
+  ).bind(body.cardId).first();
+  if (!remaining) {
+    await env.DB.prepare("DELETE FROM catalog_cards WHERE id = ?").bind(body.cardId).run();
+  }
+  return emptyResponse(204, origin);
+}
+
+async function handleReorderPlacements(request, env, origin, user, shelfId) {
+  if (!user) return jsonResponse({ error: "Sign in to reorder cards." }, 401, origin);
+  const body = await readJson(request);
+  const cardIds = body?.cardIds;
+  if (!Array.isArray(cardIds) || cardIds.length > 500 ||
+      cardIds.some((id) => typeof id !== "string") ||
+      new Set(cardIds).size !== cardIds.length) {
+    return jsonResponse({ error: "Invalid shelf order." }, 400, origin);
+  }
+  const { results } = await env.DB.prepare(
+    "SELECT card_id FROM catalog_card_placements WHERE shelf_id = ? ORDER BY position, card_id"
+  ).bind(shelfId).all();
+  const currentIds = results.map((row) => row.card_id);
+  if (currentIds.length !== cardIds.length ||
+      currentIds.some((id) => !cardIds.includes(id))) {
+    return jsonResponse({ error: "Shelf contents changed; reload and try again." }, 409, origin);
+  }
+  if (cardIds.length) {
+    await env.DB.batch(cardIds.map((id, position) =>
+      env.DB.prepare(
+        "UPDATE catalog_card_placements SET position = ? WHERE card_id = ? AND shelf_id = ?"
+      ).bind(position, id, shelfId)
+    ));
+  }
+  return jsonResponse({ reordered: true }, 200, origin);
+}
+
 async function handleTags(request, env, origin, user) {
   if (request.method === "GET") {
     const { results } = await env.DB.prepare(
-      "SELECT id, name FROM global_tags ORDER BY normalized_name"
+      "SELECT id, name, color FROM global_tags ORDER BY normalized_name"
     ).all();
     return jsonResponse(results, 200, origin);
   }
@@ -1321,14 +1541,160 @@ async function handleTags(request, env, origin, user) {
   if (!name) return jsonResponse({ error: "Tag must be 1–40 characters." }, 400, origin);
   const normalized = name.toLocaleLowerCase();
   await env.DB.prepare(
-    `INSERT INTO global_tags (id, name, normalized_name, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?)
+    `INSERT INTO global_tags (id, name, normalized_name, color, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(normalized_name) DO NOTHING`
-  ).bind(crypto.randomUUID(), name, normalized, user.id, new Date().toISOString()).run();
+  ).bind(
+    crypto.randomUUID(),
+    name,
+    normalized,
+    isValidHexColor(body.color) ? body.color : "#7aa2f7",
+    user.id,
+    new Date().toISOString()
+  ).run();
   const tag = await env.DB.prepare(
-    "SELECT id, name FROM global_tags WHERE normalized_name = ?"
+    "SELECT id, name, color FROM global_tags WHERE normalized_name = ?"
   ).bind(normalized).first();
   return jsonResponse(tag, 200, origin);
+}
+
+async function handleUpdateTag(request, env, origin, user, id) {
+  if (!user) return jsonResponse({ error: "Sign in to edit shared tags." }, 401, origin);
+  const body = await readJson(request);
+  const name = normalizeTag(body?.name);
+  if (!name || !isValidHexColor(body?.color)) {
+    return jsonResponse({ error: "Provide a tag name and a valid color." }, 400, origin);
+  }
+  const normalized = name.toLocaleLowerCase();
+  const conflict = await env.DB.prepare(
+    "SELECT id FROM global_tags WHERE normalized_name = ? AND id != ?"
+  ).bind(normalized, id).first();
+  if (conflict) return jsonResponse({ error: "A tag with this name already exists." }, 409, origin);
+  const result = await env.DB.prepare(
+    "UPDATE global_tags SET name = ?, normalized_name = ?, color = ? WHERE id = ?"
+  ).bind(name, normalized, body.color, id).run();
+  if (!result.meta.changes) return jsonResponse({ error: "Tag not found." }, 404, origin);
+  return jsonResponse({ id, name, color: body.color }, 200, origin);
+}
+
+async function handleDeleteTag(request, env, origin, user, id) {
+  if (!user) return jsonResponse({ error: "Sign in to remove shared tags." }, 401, origin);
+  const result = await env.DB.prepare("DELETE FROM global_tags WHERE id = ?").bind(id).run();
+  if (!result.meta.changes) return jsonResponse({ error: "Tag not found." }, 404, origin);
+  return emptyResponse(204, origin);
+}
+
+function normalizeCollectionBar(input) {
+  if (!input || typeof input !== "object") return null;
+  const title = typeof input.title === "string" ? input.title.trim() : "";
+  const subtitle = typeof input.subtitle === "string" ? input.subtitle.trim() : "";
+  const tag = typeof input.tag === "string" ? input.tag.trim() : "";
+  const startLevel = Number(input.startLevel);
+  const endLevel = Number(input.endLevel);
+  const rowIndex = Number(input.rowIndex);
+  const targetPageId = typeof input.targetPageId === "string" ? input.targetPageId : "";
+  if (!title || title.length > 80 || subtitle.length > 80 || tag.length > 40 ||
+      !Number.isInteger(startLevel) || startLevel < 0 || startLevel > 5 ||
+      !Number.isInteger(endLevel) || endLevel < startLevel || endLevel > 5 ||
+      !Number.isInteger(rowIndex) || rowIndex < 0 || rowIndex > 11 ||
+      !isValidHexColor(input.color) ||
+      (targetPageId && !isValidPageId(targetPageId))) {
+    return null;
+  }
+  return { title, subtitle, tag, startLevel, endLevel, rowIndex, color: input.color, targetPageId };
+}
+
+async function handleCollectionBars(request, env, origin, user) {
+  if (request.method === "GET") {
+    const { results } = await env.DB.prepare(
+      `SELECT bars.id, bars.title, bars.subtitle, bars.tag, bars.start_level, bars.end_level,
+              bars.row_index, bars.color, bars.target_page_id, bars.position
+       FROM collection_bars AS bars
+       ORDER BY bars.position, bars.row_index, bars.start_level, bars.title`
+    ).all();
+    return jsonResponse(results.map((row) => ({
+      id: row.id,
+      title: row.title,
+      subtitle: row.subtitle,
+      tag: row.tag,
+      startLevel: row.start_level,
+      endLevel: row.end_level,
+      rowIndex: row.row_index,
+      color: row.color,
+      targetPageId: row.target_page_id,
+      position: row.position,
+    })), 200, origin);
+  }
+  if (!user) return jsonResponse({ error: "Sign in to edit the shared graph." }, 401, origin);
+
+  const body = await readJson(request);
+  const bar = normalizeCollectionBar(body);
+  if (!bar) return jsonResponse({ error: "Invalid graph strip details." }, 400, origin);
+  if (bar.targetPageId) {
+    const page = await env.DB.prepare("SELECT id FROM site_pages WHERE id = ?")
+      .bind(bar.targetPageId).first();
+    if (!page) return jsonResponse({ error: "Target page not found." }, 404, origin);
+  }
+  const position = await env.DB.prepare(
+    "SELECT COALESCE(MAX(position), -1) + 1 AS position FROM collection_bars"
+  ).first();
+  const id = crypto.randomUUID();
+  await env.DB.prepare(
+    `INSERT INTO collection_bars
+       (id, title, subtitle, tag, start_level, end_level, row_index, color,
+        target_page_id, position, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(
+    id,
+    bar.title,
+    bar.subtitle,
+    bar.tag,
+    bar.startLevel,
+    bar.endLevel,
+    bar.rowIndex,
+    bar.color,
+    bar.targetPageId || null,
+    position.position,
+    user.id,
+    new Date().toISOString()
+  ).run();
+  return jsonResponse({ ...bar, id, position: position.position }, 201, origin);
+}
+
+async function handleUpdateCollectionBar(request, env, origin, user, id) {
+  if (!user) return jsonResponse({ error: "Sign in to edit the shared graph." }, 401, origin);
+  const bar = normalizeCollectionBar(await readJson(request));
+  if (!bar) return jsonResponse({ error: "Invalid graph strip details." }, 400, origin);
+  if (bar.targetPageId) {
+    const page = await env.DB.prepare("SELECT id FROM site_pages WHERE id = ?")
+      .bind(bar.targetPageId).first();
+    if (!page) return jsonResponse({ error: "Target page not found." }, 404, origin);
+  }
+  const result = await env.DB.prepare(
+    `UPDATE collection_bars
+     SET title = ?, subtitle = ?, tag = ?, start_level = ?, end_level = ?, row_index = ?,
+         color = ?, target_page_id = ?
+     WHERE id = ?`
+  ).bind(
+    bar.title,
+    bar.subtitle,
+    bar.tag,
+    bar.startLevel,
+    bar.endLevel,
+    bar.rowIndex,
+    bar.color,
+    bar.targetPageId || null,
+    id
+  ).run();
+  if (!result.meta.changes) return jsonResponse({ error: "Graph strip not found." }, 404, origin);
+  return jsonResponse({ ...bar, id }, 200, origin);
+}
+
+async function handleDeleteCollectionBar(request, env, origin, user, id) {
+  if (!user) return jsonResponse({ error: "Sign in to remove graph strips." }, 401, origin);
+  const result = await env.DB.prepare("DELETE FROM collection_bars WHERE id = ?").bind(id).run();
+  if (!result.meta.changes) return jsonResponse({ error: "Graph strip not found." }, 404, origin);
+  return emptyResponse(204, origin);
 }
 
 async function handleYouTubeLookup(url, env, origin) {
@@ -1463,6 +1829,51 @@ export default {
     if (pathname === "/api/tags" && ["GET", "POST"].includes(request.method)) {
       const user = request.method === "POST" ? await getSession(request, env) : null;
       return handleTags(request, env, origin, user);
+    }
+    const tagMatch = pathname.match(/^\/api\/tags\/([0-9a-f-]{36})$/i);
+    if (tagMatch && request.method === "PUT") {
+      return handleUpdateTag(request, env, origin, await getSession(request, env), tagMatch[1]);
+    }
+    if (tagMatch && request.method === "DELETE") {
+      return handleDeleteTag(request, env, origin, await getSession(request, env), tagMatch[1]);
+    }
+    if (pathname === "/api/collection-bars" && ["GET", "POST"].includes(request.method)) {
+      return handleCollectionBars(request, env, origin, await getSession(request, env));
+    }
+    const collectionBarMatch = pathname.match(/^\/api\/collection-bars\/([0-9a-f-]{36})$/i);
+    if (collectionBarMatch && request.method === "PUT") {
+      return handleUpdateCollectionBar(
+        request,
+        env,
+        origin,
+        await getSession(request, env),
+        collectionBarMatch[1]
+      );
+    }
+    if (collectionBarMatch && request.method === "DELETE") {
+      return handleDeleteCollectionBar(
+        request,
+        env,
+        origin,
+        await getSession(request, env),
+        collectionBarMatch[1]
+      );
+    }
+    if (pathname === "/api/placements" && request.method === "POST") {
+      return handleCreatePlacement(request, env, origin, await getSession(request, env));
+    }
+    if (pathname === "/api/placements" && request.method === "DELETE") {
+      return handleDeletePlacement(request, env, origin, await getSession(request, env));
+    }
+    const shelfOrderMatch = pathname.match(/^\/api\/shelves\/([a-z0-9-]{1,80})\/cards\/order$/i);
+    if (shelfOrderMatch && request.method === "PUT") {
+      return handleReorderPlacements(
+        request,
+        env,
+        origin,
+        await getSession(request, env),
+        shelfOrderMatch[1]
+      );
     }
     if (pathname === "/api/pages" && request.method === "POST") {
       return handleCreatePage(request, env, origin, await getSession(request, env));

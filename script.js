@@ -1,3 +1,5 @@
+import { localizeStaticContent, setLanguage, t } from "./locales.js";
+
 /* ---------- Icons (inline SVG paths, 24x24 grid) ---------- */
 const icons = {
   eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
@@ -68,6 +70,7 @@ const AUTH_TOKEN_KEY = "rs-auth-token";
 let navigation = JSON.parse(JSON.stringify(sections));
 let siteData = { pages: [], tags: [], navigation };
 let contentEditMode = false;
+let collectionGraphEditMode = false;
 let navEditMode = false;
 let homeToolIds = [];
 let homeToolEditMode = false;
@@ -78,6 +81,16 @@ let currentProfile = null;
 let sharedChannels = [];
 let sharedLoadError = "";
 let deferredAuthAction = null;
+let collectionBars = [];
+
+let currentLanguage = "en";
+try {
+  const savedLanguage = localStorage.getItem("rs-language");
+  if (["en", "ru", "it", "es"].includes(savedLanguage)) currentLanguage = savedLanguage;
+} catch {
+  currentLanguage = "en";
+}
+setLanguage(currentLanguage);
 
 function getAuthToken() {
   try {
@@ -166,8 +179,8 @@ function cardGrid(items, withProgress = false) {
 function pageHeader(title, description) {
   return `
     <div class="page-header">
-      <h1>${escapeHtml(title)}</h1>
-      <p>${escapeHtml(description)}</p>
+      <h1>${escapeHtml(t(title))}</h1>
+      <p>${escapeHtml(t(description))}</p>
     </div>`;
 }
 
@@ -213,7 +226,7 @@ function renderUsagePanels() {
       ? String(date.getUTCDate())
       : "";
     const height = Math.max(2, (entry.seconds / maxSeconds) * 100);
-    return `<div class="usage-day" title="${escapeHtml(date.toLocaleDateString(undefined, { timeZone: "UTC" }))}: ${escapeHtml(formatUsageTime(entry.seconds))}">
+    return `<div class="usage-day" title="${escapeHtml(date.toLocaleDateString(currentLanguage, { timeZone: "UTC" }))}: ${escapeHtml(formatUsageTime(entry.seconds))}">
       <div class="usage-bar-track"><span class="usage-bar" style="height:${height}%"></span></div>
       <span class="usage-day-label">${label}</span>
     </div>`;
@@ -233,23 +246,23 @@ function renderUsagePanels() {
         <td>${tool.opens}</td>
         <td>${escapeHtml(formatUsageTime(tool.seconds))}</td>
       </tr>`).join("")
-    : `<tr><td class="usage-empty" colspan="3">${currentUser ? "No usage recorded yet." : "Sign in to record your usage."}</td></tr>`;
+    : `<tr><td class="usage-empty" colspan="3">${t(currentUser ? "No usage recorded yet." : "Sign in to record your usage.")}</td></tr>`;
   const sortButton = (key, label) =>
-    `<button type="button" class="usage-sort" data-usage-sort="${key}" aria-label="Sort by ${label}">${label}${usageSort.key === key ? usageSort.direction === "desc" ? " ↓" : " ↑" : ""}</button>`;
+    `<button type="button" class="usage-sort" data-usage-sort="${key}" aria-label="${escapeHtml(t(`Sort by ${label}`))}">${t(label)}${usageSort.key === key ? usageSort.direction === "desc" ? " ↓" : " ↑" : ""}</button>`;
 
   return `
     <div class="usage-panels">
       <section class="usage-panel panel">
         <div class="usage-panel-heading">
-          <h2>Time on RS</h2>
-          <span>Last 30 days · ${escapeHtml(formatUsageTime(totalRecentSeconds))}</span>
+          <h2>${t("Time on RS")}</h2>
+          <span>${t("Last 30 days")} · ${escapeHtml(formatUsageTime(totalRecentSeconds))}</span>
         </div>
-        <div class="usage-chart" role="img" aria-label="Daily active time for the last 30 days">${dayLabels}</div>
+        <div class="usage-chart" role="img" aria-label="${escapeHtml(t("Daily active time for the last 30 days"))}">${dayLabels}</div>
       </section>
       <section class="usage-panel panel">
         <div class="usage-panel-heading">
-          <h2>Tool usage</h2>
-          <span>All time</span>
+          <h2>${t("Tool usage")}</h2>
+          <span>${t("All time")}</span>
         </div>
         <div class="usage-table-scroll">
           <table class="usage-table">
@@ -300,26 +313,28 @@ function renderHomeFavorites() {
     return `<div class="favorite-tool-card">
       <a href="#${escapeHtml(id)}">
         ${iconMarkup(node?.icon || "folder", "favorite-tool-icon")}
-        <span>${escapeHtml(page.title)}</span>
+        <span>${escapeHtml(page.isSystem ? t(page.title) : page.title)}</span>
       </a>
       ${homeToolEditMode ? `<button type="button" class="favorite-tool-remove" data-remove-home-tool="${escapeHtml(id)}" aria-label="Remove ${escapeHtml(page.title)} from favorites">&times;</button>` : ""}
     </div>`;
   }).join("");
   const editAction = currentUser
-    ? `<button type="button" class="text-action" data-toggle-home-tools>${homeToolEditMode ? "Done" : "Edit"}</button>
-       <button type="button" class="btn ghost" data-add-home-tool>+ Add tool</button>`
+    ? `<button type="button" class="text-action" data-toggle-home-tools>${t(homeToolEditMode ? "Done" : "Edit")}</button>
+       <button type="button" class="btn ghost" data-add-home-tool>${t("+ Add tool")}</button>`
     : "";
   return `
     <section class="home-favorites">
       <div class="shelf-heading">
-        <h2>Favorite tools</h2>
+        <h2>${t("Favorite tools")}</h2>
         <div class="shelf-actions">${editAction}</div>
       </div>
-      <div class="favorite-tool-grid">${tools || `<p class="empty-shelf">${currentUser ? "Add your favorite tools here." : "Sign in to save favorite tools."}</p>`}</div>
+      <div class="favorite-tool-grid">${tools || `<p class="empty-shelf">${t(currentUser ? "Add your favorite tools here." : "Sign in to save favorite tools.")}</p>`}</div>
     </section>`;
 }
 
-function renderCatalogCard(card) {
+function renderCatalogCard(card, shelfId) {
+  const mediaType = card.mediaType || "general";
+  const metadata = card.metadata || {};
   const media = card.imageUrl
     ? `<img src="${escapeHtml(card.imageUrl)}" alt="" loading="lazy" />`
     : `<span class="catalog-card-placeholder">${escapeHtml(card.title.charAt(0).toUpperCase())}</span>`;
@@ -330,20 +345,35 @@ function renderCatalogCard(card) {
     ? `<a class="catalog-card-title" href="${escapeHtml(card.targetUrl)}" target="_blank" rel="noopener">${escapeHtml(card.title)}</a>`
     : `<h3 class="catalog-card-title">${escapeHtml(card.title)}</h3>`;
   const tags = (card.tags || []).length
-    ? `<div class="catalog-card-tags">${card.tags.map((tag) => `<span class="tag">${escapeHtml(tag)}</span>`).join("")}</div>`
+    ? `<div class="catalog-card-tags">${card.tags.map((tag) => {
+        const tagName = typeof tag === "string" ? tag : tag.name;
+        const color = typeof tag === "string" ? "" : tag.color;
+        return `<span class="tag" ${color ? `style="--tag-color:${escapeHtml(color)}"` : ""}>${escapeHtml(tagName)}</span>`;
+      }).join("")}</div>`
+    : "";
+  const channelDetails = mediaType === "channel"
+    ? `<div class="channel-details">
+         ${metadata.level ? `<span class="tag tag-level" style="--chip-color:${LEVELS.find((level) => level.id === metadata.level)?.color || LEVELS[0].color}">${t(metadata.level[0].toUpperCase() + metadata.level.slice(1))}</span>` : ""}
+         ${metadata.subscribers != null ? `<span class="tag">${escapeHtml(formatCount(metadata.subscribers))} ${t("Subscribers")}</span>` : ""}
+       </div>`
     : "";
   const actions = contentEditMode && currentUser
     ? `<div class="catalog-card-actions">
-         <button type="button" class="text-action" data-edit-card="${escapeHtml(card.id)}">Edit</button>
-         <button type="button" class="text-action danger" data-delete-card="${escapeHtml(card.id)}">Remove</button>
+         <button type="button" class="text-action" data-place-card="${escapeHtml(card.id)}">${t("Place on…")}</button>
+         <button type="button" class="text-action" data-edit-card="${escapeHtml(card.id)}">${t("Edit")}</button>
+         <button type="button" class="text-action danger" data-remove-card="${escapeHtml(card.id)}" data-shelf-id="${escapeHtml(shelfId)}">${t("Remove here")}</button>
+         <button type="button" class="text-action danger" data-delete-card="${escapeHtml(card.id)}">${t("Delete everywhere")}</button>
        </div>`
     : "";
   return `
-    <article class="catalog-card">
-      <div class="catalog-card-media">${mediaLink}</div>
+    <article class="catalog-card catalog-card--${escapeHtml(mediaType)}"
+      data-shelf-id="${escapeHtml(shelfId)}" data-card-id="${escapeHtml(card.id)}"
+      ${contentEditMode && currentUser ? 'draggable="true" data-draggable-card' : ""}>
+      <div class="catalog-card-media">${mediaType === "channel" ? `<span class="channel-media-inner">${mediaLink}</span>` : mediaLink}</div>
       <div class="catalog-card-body">
         ${title}
         ${card.description ? `<p class="catalog-card-description">${escapeHtml(card.description)}</p>` : ""}
+        ${channelDetails}
         ${tags}
         ${actions}
       </div>
@@ -355,43 +385,50 @@ function renderCatalogPage(page, {
   leadingContent = "",
   headerTitle = page.title,
   headerDescription = page.description,
+  headerExtra = "",
 } = {}) {
   const editControls = currentUser
     ? `<div class="page-edit-toolbar">
-         <button type="button" class="btn ghost" data-page-edit>${contentEditMode ? "Done" : "Edit shelves"}</button>
-         ${contentEditMode ? `<button type="button" class="btn primary" data-add-shelf="${escapeHtml(page.id)}">+ Add shelf</button>` : ""}
+         <button type="button" class="btn ghost" data-page-edit>${t(contentEditMode ? "Done" : "Edit shelves")}</button>
+         ${contentEditMode ? `<button type="button" class="btn primary" data-add-shelf="${escapeHtml(page.id)}">${t("+ Add shelf")}</button>` : ""}
        </div>`
     : "";
   const shelves = page.shelves.map((shelf, index) => {
     const shelfControls = contentEditMode && currentUser
       ? `<div class="shelf-actions">
-           <button type="button" class="icon-action" data-edit-shelf="${escapeHtml(shelf.id)}" aria-label="Rename shelf">${iconMarkup("pencil")}</button>
-           <button type="button" class="icon-action" data-move-shelf="up" data-shelf-id="${escapeHtml(shelf.id)}" ${index === 0 ? "disabled" : ""} aria-label="Move shelf up">${iconMarkup("chevron-up")}</button>
-           <button type="button" class="icon-action" data-move-shelf="down" data-shelf-id="${escapeHtml(shelf.id)}" ${index === page.shelves.length - 1 ? "disabled" : ""} aria-label="Move shelf down">${iconMarkup("chevron-down")}</button>
-           <button type="button" class="icon-action danger" data-delete-shelf="${escapeHtml(shelf.id)}" aria-label="Remove shelf">${iconMarkup("trash")}</button>
+           <button type="button" class="icon-action" data-edit-shelf="${escapeHtml(shelf.id)}" aria-label="${escapeHtml(t("Rename shelf"))}">${iconMarkup("pencil")}</button>
+           <button type="button" class="icon-action" data-move-shelf="up" data-shelf-id="${escapeHtml(shelf.id)}" ${index === 0 ? "disabled" : ""} aria-label="${escapeHtml(t("Move shelf up"))}">${iconMarkup("chevron-up")}</button>
+           <button type="button" class="icon-action" data-move-shelf="down" data-shelf-id="${escapeHtml(shelf.id)}" ${index === page.shelves.length - 1 ? "disabled" : ""} aria-label="${escapeHtml(t("Move shelf down"))}">${iconMarkup("chevron-down")}</button>
+           <button type="button" class="icon-action danger" data-delete-shelf="${escapeHtml(shelf.id)}" aria-label="${escapeHtml(t("Remove shelf"))}">${iconMarkup("trash")}</button>
          </div>`
       : "";
     const cards = shelf.cards.length
-      ? shelf.cards.map(renderCatalogCard).join("")
-      : `<p class="empty-shelf">This shelf is empty${contentEditMode && currentUser ? " — add a card to get started." : "."}</p>`;
-    const addCard = `<button type="button" class="catalog-add-card" data-add-card="${escapeHtml(shelf.id)}">+ Add card</button>`;
+      ? shelf.cards.map((card) => renderCatalogCard(card, shelf.id)).join("")
+      : `<p class="empty-shelf">${t("This shelf is empty.")}${contentEditMode && currentUser ? ` — ${t("Add a card to get started.")}` : ""}</p>`;
+    const addCard = contentEditMode && currentUser
+      ? `<button type="button" class="catalog-add-card" data-add-card="${escapeHtml(shelf.id)}">${t("+ Add card")}</button>`
+      : "";
     return `
       <section class="catalog-shelf" id="shelf-${escapeHtml(shelf.id)}">
         <div class="shelf-heading">
-          <h2>${escapeHtml(shelf.title)}</h2>
+          <h2>${escapeHtml(t(shelf.title))}</h2>
           ${shelfControls}
         </div>
-        <div class="shelf-row">${cards}${addCard}</div>
+        <div class="shelf-row" data-shelf-drop data-shelf-id="${escapeHtml(shelf.id)}">${cards}${addCard}</div>
       </section>`;
   }).join("");
   const empty = page.shelves.length
     ? ""
-    : `<p class="placeholder-text">No shelves yet. ${contentEditMode && currentUser ? "Add one to start building this page." : "Sign in and choose Edit shelves to add content."}</p>`;
+    : `<p class="placeholder-text">${t(contentEditMode && currentUser
+        ? "No shelves yet. Add one to start building this page."
+        : "No shelves yet. Sign in and choose Edit shelves to add content.")}</p>`;
 
+  const localizedTitle = page.isSystem ? t(headerTitle) : headerTitle;
+  const localizedDescription = page.isSystem ? t(headerDescription) : headerDescription;
   const header = showHeader
     ? `<div class="page-header page-header-row">
-         <div><h1>${escapeHtml(headerTitle)}</h1><p>${escapeHtml(headerDescription)}</p></div>
-         ${editControls}
+         <div><h1>${escapeHtml(localizedTitle)}</h1><p>${escapeHtml(localizedDescription)}</p></div>
+         <div class="page-header-actions">${headerExtra}${editControls}</div>
        </div>`
     : editControls
       ? `<div class="page-edit-toolbar shorts-edit-toolbar">${editControls}</div>`
@@ -404,7 +441,32 @@ function renderCatalogPage(page, {
 }
 
 function renderShortsPage(page) {
-  return `${pages.shorts()}${renderCatalogPage(page, { showHeader: false })}`;
+  const localChannels = loadLocalChannels();
+  const existingUrls = new Set(page.shelves.flatMap((shelf) => shelf.cards.map((card) => card.targetUrl)));
+  const displayPage = {
+    ...page,
+    shelves: page.shelves.map((shelf) => ({ ...shelf, cards: [...shelf.cards] })),
+  };
+  const firstShelf = displayPage.shelves[0];
+  if (firstShelf) {
+    for (const channel of localChannels) {
+      if (existingUrls.has(channel.url)) continue;
+      firstShelf.cards.push({
+        id: channel.id,
+        title: channel.name,
+        description: channel.description,
+        imageUrl: channel.logo,
+        targetUrl: channel.url,
+        mediaType: "channel",
+        metadata: { subscribers: channel.subscribers, level: channel.level },
+        tags: channel.tags || [],
+      });
+    }
+  }
+  const addButton = currentUser
+    ? `<button class="add-btn" id="addChannelBtn" aria-label="${escapeHtml(t("Add Shorts channel"))}" title="${escapeHtml(t("Add Shorts channel"))}">+</button>`
+    : "";
+  return renderCatalogPage(displayPage, { headerExtra: addButton });
 }
 
 function addCardToShelf(shelfId) {
@@ -418,9 +480,8 @@ function addCardToShelf(shelfId) {
 
 function renderProfilePage() {
   if (!currentUser) {
-    return `
-      ${pageHeader("Profile", "Sign in to see your shared profile and settings.")}
-      <button type="button" class="btn primary" data-open-auth>Sign in</button>`;
+    return `${pageHeader("Profile", "Sign in to see your shared profile and settings.")}
+      <button type="button" class="btn primary" data-open-auth>${t("Sign in")}</button>`;
   }
   const displayName = currentProfile?.displayName || currentUser.email.split("@")[0];
   return `
@@ -429,8 +490,8 @@ function renderProfilePage() {
         ${profileAvatarMarkup(currentProfile, "profile-avatar-large")}
         <h1 class="profile-name">${escapeHtml(displayName)}</h1>
         <div class="profile-actions">
-          <button type="button" class="btn ghost" data-edit-profile>Edit profile</button>
-          <button type="button" class="btn ghost" data-auth-logout>Sign out</button>
+          <button type="button" class="btn ghost" data-edit-profile>${t("Edit profile")}</button>
+          <button type="button" class="btn ghost" data-auth-logout>${t("Sign out")}</button>
         </div>
       </header>
       ${renderUsagePanels()}
@@ -445,14 +506,142 @@ function renderHomePage() {
 }
 
 function renderWatchingPage(page) {
-  return `${pages.watching()}${page ? renderCatalogPage(page, { showHeader: false }) : ""}`;
+  return page ? renderCatalogPage(page) : pages.watching();
+}
+
+function getLocalSetting(key, fallback) {
+  try {
+    const saved = localStorage.getItem(`rs-setting-${key}`);
+    return saved == null ? fallback : JSON.parse(saved);
+  } catch {
+    return fallback;
+  }
+}
+
+function getSetting(key, fallback) {
+  return currentProfile?.settings?.[key] ?? getLocalSetting(key, fallback);
+}
+
+function renderTagSettings() {
+  const rows = siteData.tags.map((tag) => currentUser
+    ? `<div class="tag-settings-row" data-tag-row="${escapeHtml(tag.id)}">
+         <input type="text" name="name" value="${escapeHtml(tag.name)}" maxlength="40" aria-label="${escapeHtml(t("Tag name"))}" />
+         <input type="color" name="color" value="${escapeHtml(tag.color || "#7aa2f7")}" aria-label="${escapeHtml(t("Color"))}" />
+         <button type="button" class="btn ghost" data-save-tag="${escapeHtml(tag.id)}">${t("Save tag")}</button>
+         <button type="button" class="icon-action danger" data-delete-tag="${escapeHtml(tag.id)}" aria-label="${escapeHtml(t("Remove tag"))}">${iconMarkup("trash")}</button>
+       </div>`
+    : `<span class="tag" style="--tag-color:${escapeHtml(tag.color || "#7aa2f7")}">${escapeHtml(tag.name)}</span>`
+  ).join("");
+  return `
+    <section class="settings-section panel">
+      <div class="settings-section-heading">
+        <div><h2>${t("Shared tags")}</h2><p>${t("Manage your shared tags and colors.")}</p></div>
+      </div>
+      <div class="tag-settings-list">${rows || `<p class="placeholder-text">${t("No shared tags yet.")}</p>`}</div>
+      ${currentUser
+        ? `<div class="tag-create-row">
+             <input type="text" id="newTagName" maxlength="40" placeholder="${escapeHtml(t("Tag name"))}" aria-label="${escapeHtml(t("Tag name"))}" />
+             <input type="color" id="newTagColor" value="#7aa2f7" aria-label="${escapeHtml(t("Color"))}" />
+             <button type="button" class="btn primary" data-add-tag>${t("Add a tag")}</button>
+           </div>`
+        : `<p class="settings-note">${t("Sign in to edit shared tags.")}</p>`}
+    </section>`;
+}
+
+function renderSettingsPage() {
+  const settings = currentProfile?.settings || {};
+  const language = settings.language || currentLanguage;
+  const toggles = [
+    ["autoplay", "Autoplay next episode"],
+    ["subtitles", "Show subtitles by default"],
+    ["notifications", "New episode notifications"],
+    ["compactCards", "Compact cards"],
+    ["reducedMotion", "Reduce animations"],
+  ];
+  return `
+    ${pageHeader("Settings", "Adjust how the app works for you.")}
+    <section class="settings-section panel">
+      <h2>${t("General")}</h2>
+      <label class="setting-row">
+        <span>${t("Language")}</span>
+        <select data-language-setting aria-label="${escapeHtml(t("Language"))}">
+          <option value="en" ${language === "en" ? "selected" : ""}>English</option>
+          <option value="ru" ${language === "ru" ? "selected" : ""}>Русский</option>
+          <option value="it" ${language === "it" ? "selected" : ""}>Italiano</option>
+          <option value="es" ${language === "es" ? "selected" : ""}>Español</option>
+        </select>
+      </label>
+      ${toggles.map(([key, label]) => `
+        <label class="setting-row">
+          <span>${t(label)}</span>
+          <input type="checkbox" data-setting="${key}" ${getSetting(key, false) ? "checked" : ""} />
+        </label>`).join("")}
+      <p class="settings-note">${currentUser ? t("Settings are saved to your account.") : t("Sign in to sync settings across devices.")}</p>
+    </section>
+    ${renderTagSettings()}`;
+}
+
+const CEFR_LEVELS = ["A1", "A2", "B1", "B2", "C1", "C2"];
+
+function renderCollectionsGraph() {
+  const headers = CEFR_LEVELS.map((level) => `<span>${level}</span>`).join("");
+  const rows = Array.from({ length: 12 }, (_, visualRow) => {
+    const rowIndex = 11 - visualRow;
+    const bars = collectionBars.filter((bar) => bar.rowIndex === rowIndex).map((bar) => {
+      const style = `grid-column:${bar.startLevel + 1} / ${bar.endLevel + 2};--bar-color:${escapeHtml(bar.color)}`;
+      const barContent = `<span class="cefr-bar-copy"><strong>${escapeHtml(bar.title)}</strong>
+        ${bar.subtitle ? `<small>${escapeHtml(bar.subtitle)}</small>` : ""}
+        ${bar.tag ? `<span class="cefr-bar-tag">${escapeHtml(bar.tag)}</span>` : ""}</span>`;
+      if (collectionGraphEditMode && currentUser) {
+        return `<div class="cefr-bar cefr-bar-edit" style="${style}">
+          ${barContent}
+          <button type="button" data-edit-bar-button="${escapeHtml(bar.id)}" aria-label="${escapeHtml(t("Edit strip"))}">${iconMarkup("pencil")}</button>
+          <button type="button" data-delete-bar="${escapeHtml(bar.id)}" aria-label="${escapeHtml(t("Remove strip"))}">${iconMarkup("trash")}</button>
+        </div>`;
+      }
+      return bar.targetPageId
+        ? `<a class="cefr-bar" style="${style}" href="#${escapeHtml(bar.targetPageId)}">${barContent}</a>`
+        : `<span class="cefr-bar" style="${style}">${barContent}</span>`;
+    }).join("");
+    return `<div class="cefr-row-label">${rowIndex}</div><div class="cefr-row">${bars}</div>`;
+  }).join("");
+  const editControls = currentUser
+    ? `<div class="collection-graph-actions">
+         <button type="button" class="btn ghost" data-toggle-graph-edit>${t(collectionGraphEditMode ? "Done" : "Edit Collections graph")}</button>
+         ${collectionGraphEditMode ? `<button type="button" class="btn primary" data-add-graph-bar>${t("Add strip")}</button>` : ""}
+       </div>`
+    : "";
+  const empty = collectionBars.length
+    ? ""
+    : `<p class="placeholder-text">${t("No strips yet. Add one to start building the graph.")}</p>`;
+  return `
+    <section class="collection-graph panel">
+      <div class="collection-graph-heading">
+        <div><h2>${t("CEFR level")}</h2><p>${t("Click a strip to open its page.")}</p></div>
+        ${editControls}
+      </div>
+      ${empty}
+      <div class="cefr-chart" role="group" aria-label="${escapeHtml(t("CEFR level"))}">
+        <div class="cefr-axis-spacer">${t("Tool")}</div>
+        <div class="cefr-scale">${headers}</div>
+        ${rows}
+      </div>
+      <p class="cefr-x-title">${t("CEFR level")}</p>
+    </section>`;
+}
+
+function renderCollectionsPage() {
+  const page = siteData.pages.find((entry) => entry.id === "collections");
+  return `${pageHeader("Collections", "Curated groups of titles.")}
+    ${renderCollectionsGraph()}
+    ${page ? renderCatalogPage(page, { showHeader: false }) : ""}`;
 }
 
 /* ---------- Page renderers ---------- */
 const pages = {
   watching: () => `
     ${pageHeader("Watching", "Pick up where you left off.")}
-    <h2 class="section-title">Continue watching</h2>
+    <h2 class="section-title">${t("Continue watching")}</h2>
     ${cardGrid(makeItems("Title", 6, (i) => `Episode ${i + 2} · ${(i * 9) % 40 + 10} min left`), true)}`,
 
   profile: () => `
@@ -474,22 +663,13 @@ const pages = {
     ${pageHeader("Bookmarks", "Titles you saved for later.")}
     ${cardGrid(makeItems("Saved title", 8, (i) => (i % 2 ? "Movie" : "Series")))}`,
 
-  settings: () => `
-    ${pageHeader("Settings", "Adjust how the app works for you.")}
-    <div class="panel">
-      <div class="setting-row"><span>Autoplay next episode</span><div class="toggle on" data-toggle></div></div>
-      <div class="setting-row"><span>Show subtitles by default</span><div class="toggle" data-toggle></div></div>
-      <div class="setting-row"><span>New episode notifications</span><div class="toggle on" data-toggle></div></div>
-      <div class="setting-row"><span>Language</span><span class="card-meta">English</span></div>
-    </div>`,
+  settings: () => renderSettingsPage(),
 
   "new-releases": () => `
     ${pageHeader("New Releases", "The latest titles added to the library.")}
     ${cardGrid(makeItems("New title", 10, (i) => `2026 · ${i % 2 ? "Movie" : "Series"}`))}`,
 
-  collections: () => `
-    ${pageHeader("Collections", "Curated groups of titles.")}
-    ${cardGrid(makeItems("Collection", 6, (i) => `${(i + 1) * 4} titles`))}`,
+  collections: () => renderCollectionsPage(),
 
   movies: () => `
     ${pageHeader("Movies", "All films in the library.")}
@@ -560,7 +740,7 @@ const comingSoonPages = new Set(["history", "knowledge-base", "instructions", "m
 function renderComingSoon() {
   return `
     <section class="coming-soon-stage" aria-label="Coming soon">
-      <h1>Coming soon</h1>
+      <h1>${t("Coming soon")}</h1>
       <div class="confetti" aria-hidden="true"></div>
       <span class="flying-owl" aria-hidden="true">🦉</span>
     </section>`;
@@ -575,6 +755,7 @@ function stopComingSoonAnimation() {
 
 function startComingSoonAnimation() {
     stopComingSoonAnimation();
+    if (getSetting("reducedMotion", false)) return;
     const stage = content.querySelector(".coming-soon-stage");
     const owl = stage?.querySelector(".flying-owl");
     if (!stage || !owl) return;
@@ -627,6 +808,10 @@ function renderPage() {
     content.innerHTML = renderHomePage();
   } else if (name === "watching") {
     content.innerHTML = renderWatchingPage(page);
+  } else if (name === "settings") {
+    content.innerHTML = renderSettingsPage();
+  } else if (name === "collections") {
+    content.innerHTML = renderCollectionsPage();
   } else if (name === "shorts" && page) {
     content.innerHTML = renderShortsPage(page);
   } else if (!page) {
@@ -639,6 +824,7 @@ function renderPage() {
   document.querySelectorAll(".nav-link").forEach((link) => {
     link.classList.toggle("active", link.dataset.page === name);
   });
+  localizeStaticContent(document);
   updateProfileAvatar();
   if (name === "coming-soon" || comingSoonPages.has(name)) startComingSoonAnimation();
   else stopComingSoonAnimation();
@@ -728,6 +914,13 @@ content.addEventListener("click", (event) => {
     addCardToShelf(addCard.dataset.addCard);
     return;
   }
+  const placeCard = event.target.closest("[data-place-card]");
+  if (placeCard) {
+    const card = siteData.pages.flatMap((page) => page.shelves)
+      .flatMap((shelf) => shelf.cards).find((item) => item.id === placeCard.dataset.placeCard);
+    if (card) openEditor("placement", { card });
+    return;
+  }
   const editCard = event.target.closest("[data-edit-card]");
   if (editCard) {
     const card = siteData.pages.flatMap((page) => page.shelves)
@@ -757,11 +950,172 @@ content.addEventListener("click", (event) => {
     void deleteCard(deleteCardButton.dataset.deleteCard);
     return;
   }
+  const removeCardButton = event.target.closest("[data-remove-card]");
+  if (removeCardButton) {
+    void removeCardPlacement(removeCardButton.dataset.removeCard, removeCardButton.dataset.shelfId);
+    return;
+  }
+  if (event.target.closest("[data-toggle-graph-edit]")) {
+    collectionGraphEditMode = !collectionGraphEditMode;
+    renderPage();
+    return;
+  }
+  if (event.target.closest("[data-add-graph-bar]")) {
+    openEditor("collection-bar");
+    return;
+  }
+  const editBar = event.target.closest("[data-edit-bar-button]");
+  if (editBar) {
+    const bar = collectionBars.find((item) => item.id === editBar.dataset.editBarButton);
+    if (bar) openEditor("collection-bar", { bar });
+    return;
+  }
+  const deleteBar = event.target.closest("[data-delete-bar]");
+  if (deleteBar) {
+    void deleteCollectionBar(deleteBar.dataset.deleteBar);
+    return;
+  }
+  const saveTagButton = event.target.closest("[data-save-tag]");
+  if (saveTagButton) {
+    void saveTag(saveTagButton.dataset.saveTag, saveTagButton.closest("[data-tag-row]"));
+    return;
+  }
+  const deleteTagButton = event.target.closest("[data-delete-tag]");
+  if (deleteTagButton) {
+    void deleteTag(deleteTagButton.dataset.deleteTag);
+    return;
+  }
+  if (event.target.closest("[data-add-tag]")) {
+    void addTag();
+    return;
+  }
   const remove = event.target.closest("[data-remove]");
   if (remove) {
     void removeChannel(remove.dataset.remove);
   }
 });
+
+content.addEventListener("change", (event) => {
+  const languageSelect = event.target.closest("[data-language-setting]");
+  if (languageSelect) {
+    void updateLanguagePreference(languageSelect.value);
+    return;
+  }
+  const settingInput = event.target.closest("[data-setting]");
+  if (settingInput) {
+    void updateSettingPreference(settingInput.dataset.setting, settingInput.checked);
+  }
+});
+
+content.addEventListener("dragstart", (event) => {
+  const card = event.target.closest("[data-draggable-card]");
+  if (!card || !contentEditMode || !currentUser || !event.dataTransfer) return;
+  event.dataTransfer.effectAllowed = "copy";
+  event.dataTransfer.setData("text/plain", JSON.stringify({
+    cardId: card.dataset.cardId,
+    shelfId: card.dataset.shelfId,
+  }));
+  card.classList.add("is-dragging");
+});
+
+content.addEventListener("dragend", (event) => {
+  event.target.closest("[data-draggable-card]")?.classList.remove("is-dragging");
+});
+
+content.addEventListener("dragover", (event) => {
+  if (contentEditMode && currentUser && event.target.closest("[data-shelf-drop], [data-draggable-card]")) {
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+  }
+});
+
+content.addEventListener("drop", (event) => {
+  const dropCard = event.target.closest("[data-draggable-card]");
+  const dropShelf = dropCard?.closest("[data-shelf-drop]") || event.target.closest("[data-shelf-drop]");
+  if (!dropShelf || !event.dataTransfer || !contentEditMode || !currentUser) return;
+  event.preventDefault();
+  try {
+    const source = JSON.parse(event.dataTransfer.getData("text/plain"));
+    const afterTarget = Boolean(dropCard &&
+      event.clientX > dropCard.getBoundingClientRect().left + dropCard.offsetWidth / 2);
+    void placeCardByDrop(
+      source.cardId,
+      source.shelfId,
+      dropShelf.dataset.shelfId,
+      dropCard?.dataset.cardId,
+      afterTarget
+    );
+  } catch {
+    setSidebarStatus(t("The dragged card could not be read."));
+  }
+});
+
+const mainNav = document.getElementById("nav");
+mainNav.addEventListener("dragover", (event) => {
+  if (contentEditMode && currentUser && event.target.closest("[data-nav-drop]")) {
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+  }
+});
+mainNav.addEventListener("drop", (event) => {
+  const target = event.target.closest("[data-nav-drop]");
+  if (!target || !event.dataTransfer || !contentEditMode || !currentUser) return;
+  event.preventDefault();
+  try {
+    const source = JSON.parse(event.dataTransfer.getData("text/plain"));
+    const page = siteData.pages.find((item) => item.id === target.dataset.page);
+    const shelf = target.dataset.shelfId
+      ? page?.shelves.find((item) => item.id === target.dataset.shelfId)
+      : page?.shelves[0];
+    if (!shelf) {
+      setSidebarStatus(t("Add a shelf to the destination page first."));
+      return;
+    }
+    void linkCardToShelf(source.cardId, shelf.id);
+  } catch {
+    setSidebarStatus(t("The dragged card could not be read."));
+  }
+});
+
+async function linkCardToShelf(cardId, shelfId) {
+  try {
+    await apiRequest("/placements", { method: "POST", body: { cardId, shelfId } });
+    await refreshPublicData();
+    setSidebarStatus(t("Card linked to the destination shelf."));
+  } catch (error) {
+    setSidebarStatus(error.message);
+  }
+}
+
+async function placeCardByDrop(cardId, sourceShelfId, targetShelfId, targetCardId = null, afterTarget = false) {
+  try {
+    if (cardId === targetCardId) return;
+    const targetShelf = siteData.pages.flatMap((page) => page.shelves)
+      .find((shelf) => shelf.id === targetShelfId);
+    if (!targetShelf) return;
+    const order = targetShelf.cards.map((card) => card.id);
+    if (!order.includes(cardId)) {
+      await apiRequest("/placements", { method: "POST", body: { cardId, shelfId: targetShelfId } });
+      order.push(cardId);
+    }
+
+    const from = order.indexOf(cardId);
+    if (from >= 0) order.splice(from, 1);
+    let destination = targetCardId ? order.indexOf(targetCardId) : order.length;
+    if (destination < 0) destination = order.length;
+    if (targetCardId && afterTarget) destination += 1;
+    order.splice(destination, 0, cardId);
+    await apiRequest(`/shelves/${encodeURIComponent(targetShelfId)}/cards/order`, {
+      method: "PUT",
+      body: { cardIds: order },
+    });
+    await refreshPublicData();
+    if (sourceShelfId !== targetShelfId) setSidebarStatus(t("Card linked to the destination shelf."));
+  } catch (error) {
+    setSidebarStatus(error.message);
+    await refreshPublicData();
+  }
+}
 
 const editorModal = document.getElementById("editorModal");
 const editorForm = document.getElementById("editorForm");
@@ -771,7 +1125,7 @@ const editorSave = document.getElementById("editorSave");
 let editorState = null;
 
 function editorField(label, name, value = "", type = "text", placeholder = "") {
-  return `<label class="field"><span>${escapeHtml(label)}</span><input name="${name}" type="${type}" value="${escapeHtml(value)}" placeholder="${escapeHtml(placeholder)}" /></label>`;
+  return `<label class="field"><span>${escapeHtml(t(label))}</span><input name="${name}" type="${type}" value="${escapeHtml(value)}" placeholder="${escapeHtml(t(placeholder))}" /></label>`;
 }
 
 function openEditor(type, options = {}) {
@@ -790,7 +1144,7 @@ function openEditor(type, options = {}) {
          <input type="hidden" name="parentType" value="${escapeHtml(options.parentType)}" />
          <input type="hidden" name="parentId" value="${escapeHtml(options.parentId)}" />
          <p class="card-meta">This page will be nested under ${escapeHtml(options.parentName)}.</p>`
-      : `<label class="field"><span>Menu section</span><select name="sectionId">${sectionOptions}</select></label>`;
+      : `<label class="field"><span>${t("Menu section")}</span><select name="sectionId">${sectionOptions}</select></label>`;
     fields = `${editorField("Page name", "title", "", "text", "My collection")}${placement}`;
   } else if (type === "shelf") {
     title = options.shelf ? "Rename shelf" : "Add shelf";
@@ -804,7 +1158,7 @@ function openEditor(type, options = {}) {
       page.shelves.map((shelf) => ({ ...shelf, pageId: page.id, pageTitle: page.title }))
     );
     fields = shelves.length
-      ? `<label class="field"><span>Shelf</span><select name="shelfId">${shelves.map((shelf) =>
+      ? `<label class="field"><span>${t("Shelf")}</span><select name="shelfId">${shelves.map((shelf) =>
           `<option value="${escapeHtml(shelf.id)}">${escapeHtml(shelf.pageTitle)} · ${escapeHtml(shelf.title)}</option>`
         ).join("")}</select></label>`
       : `<p class="placeholder-text">There are no shelves to add yet.</p>`;
@@ -812,46 +1166,81 @@ function openEditor(type, options = {}) {
     title = "Add favorite tool";
     const availablePages = siteData.pages.filter((page) => !homeToolIds.includes(page.id));
     fields = availablePages.length
-      ? `<label class="field"><span>Tool</span><select name="toolId">${availablePages.map((page) =>
+      ? `<label class="field"><span>${t("Tool")}</span><select name="toolId">${availablePages.map((page) =>
           `<option value="${escapeHtml(page.id)}">${escapeHtml(page.title)}</option>`
         ).join("")}</select></label>`
       : `<p class="placeholder-text">All available pages are already in your favorites.</p>`;
   } else if (type === "card") {
     title = options.card ? "Edit card" : "Add card";
     const card = options.card || {};
+    const mediaTypeOptions = [
+      ["general", "General"],
+      ["channel", "Channel"],
+      ["video", "Video"],
+      ["movie", "Movie"],
+      ["series", "Series"],
+    ].map(([value, label]) =>
+      `<option value="${value}">${t(label)}</option>`
+    ).join("");
     fields = `${editorField("Title", "title", card.title || "", "text", "Card title")}
-      <label class="field"><span>Description</span><textarea name="description" placeholder="Optional details">${escapeHtml(card.description || "")}</textarea></label>
+      <label class="field"><span>${t("Description")}</span><textarea name="description" placeholder="${escapeHtml(t("Optional details"))}">${escapeHtml(card.description || "")}</textarea></label>
       ${editorField("Image URL (optional)", "imageUrl", card.imageUrl || "", "url", "https://...")}
       ${editorField("Link URL (optional)", "targetUrl", card.targetUrl || "", "url", "https://...")}
-      ${editorField("Tags (comma-separated)", "tags", (card.tags || []).join(", "), "text", "Music, Favorites")}
-      <p class="card-meta">Tags are shared across the site. New names are added globally when this card is saved.</p>`;
+      <label class="field"><span>${t("Media type")}</span><select name="mediaType">${mediaTypeOptions}</select></label>
+      <label class="field card-channel-field"><span>${t("Subscribers")}</span><input name="subscribers" type="number" min="0" value="${escapeHtml(card.metadata?.subscribers ?? "")}" /></label>
+      <label class="field card-channel-field"><span>${t("Level")}</span><select name="level">
+        <option value="easy">${t("Easy")}</option><option value="medium">${t("Medium")}</option><option value="hard">${t("Hard")}</option>
+      </select></label>
+      ${editorField("Tags (comma-separated)", "tags", (card.tags || []).map((tag) => typeof tag === "string" ? tag : tag.name).join(", "), "text", "Music, Favorites")}
+      <p class="card-meta">${t("Tags are shared across the site. New names are added globally when this card is saved.")}</p>`;
+  } else if (type === "placement") {
+    title = "Place on…";
+    const shelves = siteData.pages.flatMap((page) =>
+      page.shelves.map((shelf) => ({ ...shelf, pageTitle: page.isSystem ? t(page.title) : page.title }))
+    );
+    fields = shelves.length
+      ? `<label class="field"><span>${t("Destination shelf")}</span><select name="shelfId">${shelves.map((shelf) =>
+          `<option value="${escapeHtml(shelf.id)}">${escapeHtml(shelf.pageTitle)} · ${escapeHtml(t(shelf.title))}</option>`
+        ).join("")}</select></label>`
+      : `<p class="placeholder-text">${t("There are no shelves to place this card on.")}</p>`;
+  } else if (type === "collection-bar") {
+    title = options.bar ? "Edit strip" : "Add graph strip";
+    const levelOptions = CEFR_LEVELS.map((level, index) =>
+      `<option value="${index}">${level}</option>`
+    ).join("");
+    const pageOptions = siteData.pages.map((page) =>
+      `<option value="${escapeHtml(page.id)}">${escapeHtml(page.isSystem ? t(page.title) : page.title)}</option>`
+    ).join("");
+    const bar = options.bar || {};
+    fields = `${editorField("Title", "title", bar.title || "", "text", "Russian video tools")}
+      ${editorField("Subtitle", "subtitle", bar.subtitle || "", "text", "(listening)")}
+      ${editorField("Tag", "tag", bar.tag || "", "text", "cultural code")}
+      <label class="field"><span>${t("Start level")}</span><select name="startLevel">${levelOptions}</select></label>
+      <label class="field"><span>${t("End level")}</span><select name="endLevel">${levelOptions}</select></label>
+      <label class="field"><span>${t("Row")}</span><input name="rowIndex" type="number" min="0" max="11" value="${bar.rowIndex ?? 0}" required /></label>
+      <label class="field"><span>${t("Color")}</span><input name="color" type="color" value="${escapeHtml(bar.color || "#7aa2f7")}" required /></label>
+      <label class="field"><span>${t("Target page")}</span><select name="targetPageId"><option value="">${t("No link")}</option>${pageOptions}</select></label>`;
   } else if (type === "profile") {
     title = "Edit profile";
     const profile = currentProfile || {};
-    const settings = profile.settings || {};
     fields = `${editorField("Display name", "displayName", profile.displayName || "", "text", currentUser?.email || "")}
-      <label class="field"><span>Profile picture</span><input name="avatarFile" type="file" accept="image/png,image/jpeg,image/webp" /></label>
-      <label class="field checkbox-field"><input name="removeAvatar" type="checkbox" /><span>Remove current profile picture</span></label>
-      <label class="field checkbox-field"><input name="autoplay" type="checkbox" ${settings.autoplay ? "checked" : ""} /><span>Autoplay next episode</span></label>
-      <label class="field checkbox-field"><input name="subtitles" type="checkbox" ${settings.subtitles ? "checked" : ""} /><span>Show subtitles by default</span></label>
-      <label class="field checkbox-field"><input name="notifications" type="checkbox" ${settings.notifications ? "checked" : ""} /><span>New episode notifications</span></label>
-      <label class="field checkbox-field"><input name="compactCards" type="checkbox" ${settings.compactCards ? "checked" : ""} /><span>Compact cards</span></label>`;
+      <label class="field"><span>${t("Profile picture")}</span><input name="avatarFile" type="file" accept="image/png,image/jpeg,image/webp" /></label>
+      <label class="field checkbox-field"><input name="removeAvatar" type="checkbox" /><span>${t("Remove current profile picture")}</span></label>`;
   }
 
-  document.getElementById("editorTitle").textContent = title;
+  document.getElementById("editorTitle").textContent = t(title);
   editorFields.innerHTML = fields;
-  editorSave.textContent = type === "page" ? "Add page"
+  editorSave.textContent = t(type === "page" ? "Add page"
     : type === "folder" ? "Add folder"
       : type === "shelf-shortcut" ? "Add shortcut"
         : type === "home-tool" ? "Add tool"
           : type === "shelf" && !options.shelf ? "Add shelf"
-            : type === "card" && !options.card ? "Add card" : "Save";
+            : type === "card" && !options.card ? "Add card"
+              : type === "placement" ? "Place card"
+                : type === "collection-bar" && !options.bar ? "Add strip" : "Save");
   editorForm.reset();
   if (type === "profile") {
     editorFields.querySelector('[name="displayName"]').value = currentProfile?.displayName || "";
-    for (const setting of ["autoplay", "subtitles", "notifications", "compactCards"]) {
-      editorFields.querySelector(`[name="${setting}"]`).checked = Boolean(currentProfile?.settings?.[setting]);
-    }
   } else if (type === "shelf") {
     editorFields.querySelector('[name="title"]').value = options.shelf?.title || "";
   } else if (type === "card" && options.card) {
@@ -859,9 +1248,39 @@ function openEditor(type, options = {}) {
     editorFields.querySelector('[name="description"]').value = options.card.description || "";
     editorFields.querySelector('[name="imageUrl"]').value = options.card.imageUrl || "";
     editorFields.querySelector('[name="targetUrl"]').value = options.card.targetUrl || "";
-    editorFields.querySelector('[name="tags"]').value = (options.card.tags || []).join(", ");
+    editorFields.querySelector('[name="tags"]').value = (options.card.tags || [])
+      .map((tag) => typeof tag === "string" ? tag : tag.name).join(", ");
+    editorFields.querySelector('[name="mediaType"]').value = options.card.mediaType || "general";
+    editorFields.querySelector('[name="level"]').value = options.card.metadata?.level || "easy";
+  } else if (type === "card") {
+    const ownerPage = siteData.pages.find((page) =>
+      page.shelves.some((shelf) => shelf.id === options.shelfId)
+    );
+    const defaultType = ownerPage?.id === "shorts"
+      ? "channel"
+      : ownerPage?.id === "youtube"
+        ? "video"
+        : ownerPage?.id === "movies"
+          ? "movie"
+          : ownerPage?.id === "series"
+            ? "series"
+            : "general";
+    editorFields.querySelector('[name="mediaType"]').value = defaultType;
+  } else if (type === "collection-bar" && options.bar) {
+    editorFields.querySelector('[name="startLevel"]').value = String(options.bar.startLevel);
+    editorFields.querySelector('[name="endLevel"]').value = String(options.bar.endLevel);
+    editorFields.querySelector('[name="targetPageId"]').value = options.bar.targetPageId || "";
   } else if (type === "page" && options.sectionId && !options.parentType) {
     editorFields.querySelector('[name="sectionId"]').value = options.sectionId;
+  }
+  const mediaTypeField = editorFields.querySelector('[name="mediaType"]');
+  if (mediaTypeField) {
+    const updateChannelFields = () => {
+      editorFields.querySelectorAll(".card-channel-field")
+        .forEach((field) => { field.hidden = mediaTypeField.value !== "channel"; });
+    };
+    mediaTypeField.addEventListener("change", updateChannelFields);
+    updateChannelFields();
   }
   editorModal.hidden = false;
   editorFields.querySelector("input,textarea,select")?.focus();
@@ -976,6 +1395,13 @@ editorForm.addEventListener("submit", async (event) => {
         imageUrl: value("imageUrl"),
         targetUrl: value("targetUrl"),
         tags,
+        mediaType: value("mediaType"),
+        metadata: value("mediaType") === "channel"
+          ? {
+              subscribers: value("subscribers") === "" ? null : Number(value("subscribers")),
+              level: value("level"),
+            }
+          : {},
       };
       if (editorState.card) {
         await apiRequest(`/cards/${encodeURIComponent(editorState.card.id)}`, {
@@ -988,13 +1414,33 @@ editorForm.addEventListener("submit", async (event) => {
           body: { ...card, shelfId: editorState.shelfId },
         });
       }
+    } else if (editorState.type === "placement") {
+      await apiRequest("/placements", {
+        method: "POST",
+        body: { cardId: editorState.card.id, shelfId: value("shelfId") },
+      });
+    } else if (editorState.type === "collection-bar") {
+      const bar = {
+        title: value("title"),
+        subtitle: value("subtitle"),
+        tag: value("tag"),
+        startLevel: Number(value("startLevel")),
+        endLevel: Number(value("endLevel")),
+        rowIndex: Number(value("rowIndex")),
+        color: value("color"),
+        targetPageId: value("targetPageId"),
+      };
+      if (editorState.bar) {
+        await apiRequest(`/collection-bars/${encodeURIComponent(editorState.bar.id)}`, {
+          method: "PUT",
+          body: bar,
+        });
+      } else {
+        await apiRequest("/collection-bars", { method: "POST", body: bar });
+      }
     } else if (editorState.type === "profile") {
       const body = {
         displayName: value("displayName"),
-        settings: Object.fromEntries(
-          ["autoplay", "subtitles", "notifications", "compactCards"]
-            .map((key) => [key, data.has(key)])
-        ),
       };
       const avatar = data.get("avatarFile");
       if (avatar instanceof File && avatar.size) {
@@ -1041,12 +1487,128 @@ async function deleteShelf(id) {
 async function deleteCard(id) {
   const card = siteData.pages.flatMap((page) => page.shelves)
     .flatMap((shelf) => shelf.cards).find((item) => item.id === id);
-  if (!card || !confirm(`Remove "${card.title}"?`)) return;
+  if (!card || !confirm(`${t("Delete")} "${card.title}" ${t("from every shelf?")}`)) return;
   try {
     await apiRequest(`/cards/${encodeURIComponent(id)}`, { method: "DELETE" });
     await refreshPublicData();
   } catch (error) {
     setSidebarStatus(error.message);
+  }
+}
+
+async function removeCardPlacement(cardId, shelfId) {
+  try {
+    await apiRequest("/placements", {
+      method: "DELETE",
+      body: { cardId, shelfId },
+    });
+    await refreshPublicData();
+  } catch (error) {
+    setSidebarStatus(error.message);
+  }
+}
+
+async function deleteCollectionBar(id) {
+  const bar = collectionBars.find((item) => item.id === id);
+  if (!bar || !confirm(`${t("Remove strip")} "${bar.title}"?`)) return;
+  try {
+    await apiRequest(`/collection-bars/${encodeURIComponent(id)}`, { method: "DELETE" });
+    await refreshPublicData();
+  } catch (error) {
+    setSidebarStatus(error.message);
+  }
+}
+
+async function saveTag(id, row) {
+  const name = row?.querySelector('[name="name"]')?.value.trim();
+  const color = row?.querySelector('[name="color"]')?.value;
+  try {
+    await apiRequest(`/tags/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: { name, color },
+    });
+    await refreshPublicData();
+  } catch (error) {
+    setSidebarStatus(error.message);
+  }
+}
+
+async function deleteTag(id) {
+  const tag = siteData.tags.find((item) => item.id === id);
+  if (!tag || !confirm(`${t("Remove tag")} "${tag.name}"?`)) return;
+  try {
+    await apiRequest(`/tags/${encodeURIComponent(id)}`, { method: "DELETE" });
+    await refreshPublicData();
+  } catch (error) {
+    setSidebarStatus(error.message);
+  }
+}
+
+async function addTag() {
+  const nameInput = document.getElementById("newTagName");
+  const colorInput = document.getElementById("newTagColor");
+  const name = nameInput?.value.trim();
+  if (!name) {
+    setSidebarStatus(t("Enter a tag name."));
+    return;
+  }
+  try {
+    await apiRequest("/tags", {
+      method: "POST",
+      body: { name, color: colorInput?.value },
+    });
+    await refreshPublicData();
+  } catch (error) {
+    setSidebarStatus(error.message);
+  }
+}
+
+async function updateLanguagePreference(language) {
+  if (!["en", "ru", "it", "es"].includes(language)) return;
+  const previous = currentLanguage;
+  currentLanguage = language;
+  setLanguage(language);
+  try {
+    localStorage.setItem("rs-language", language);
+  } catch {
+    setSidebarStatus(t("Language applies for this session but could not be saved locally."));
+  }
+  renderPage();
+  if (!currentUser) return;
+  try {
+    currentProfile = await apiRequest("/profile", {
+      method: "PUT",
+      body: { settings: { language } },
+    });
+    renderPage();
+  } catch (error) {
+    currentLanguage = previous;
+    setLanguage(previous);
+    setSidebarStatus(`${t("Language could not be saved")}: ${error.message}`);
+    renderPage();
+  }
+}
+
+function applyUserPreferences() {
+  document.body.classList.toggle("compact-cards", Boolean(getSetting("compactCards", false)));
+  document.documentElement.classList.toggle("reduce-motion", Boolean(getSetting("reducedMotion", false)));
+}
+
+async function updateSettingPreference(key, value) {
+  try {
+    if (currentUser) {
+      currentProfile = await apiRequest("/profile", {
+        method: "PUT",
+        body: { settings: { [key]: value } },
+      });
+    } else {
+      localStorage.setItem(`rs-setting-${key}`, JSON.stringify(value));
+    }
+    applyUserPreferences();
+    setSidebarStatus(t("Settings saved."));
+  } catch (error) {
+    setSidebarStatus(`${t("Settings could not be saved")}: ${error.message}`);
+    renderPage();
   }
 }
 
@@ -1087,11 +1649,13 @@ function getMenuDestination(sectionId, parentType = null, parentId = null) {
 function navItemTitle(item) {
   if (item.customName) return item.customName;
   if (navigationNodeType(item) === "shelf") {
-    const shelf = siteData.pages.flatMap((page) => page.shelves).find((entry) => entry.id === item.shelfId);
-    return shelf?.title || item.name;
+    const page = siteData.pages.find((entry) => entry.id === item.page);
+    const shelf = page?.shelves.find((entry) => entry.id === item.shelfId);
+    return shelf ? (page.isSystem ? t(shelf.title) : shelf.title) : item.name;
   }
   if (navigationNodeType(item) === "page") {
-    return siteData.pages.find((page) => page.id === item.page)?.title || item.name;
+    const page = siteData.pages.find((entry) => entry.id === item.page);
+    return page ? (page.isSystem ? t(page.title) : page.title) : item.name;
   }
   return item.name;
 }
@@ -1188,11 +1752,17 @@ function renderNavigationNode(item, sectionId) {
       : `#${item.page}`;
     link.className = "nav-link";
     link.dataset.page = item.page;
+    link.dataset.navDrop = "";
+    if (type === "shelf") link.dataset.shelfId = item.shelfId;
   }
   if (!navEditMode) {
     const label = document.createElement("span");
     label.textContent = navItemTitle(item);
     link.appendChild(label);
+  } else if (type !== "folder") {
+    link.dataset.page = item.page;
+    link.dataset.navDrop = "";
+    if (type === "shelf") link.dataset.shelfId = item.shelfId;
   }
   li.appendChild(link);
 
@@ -1267,14 +1837,14 @@ function buildNav() {
   nav.classList.toggle("nav-editing", navEditMode);
   const editButton = document.getElementById("navEditButton");
   editButton.hidden = !currentUser;
-  editButton.textContent = navEditMode ? "Done" : "Edit Menu";
+  editButton.textContent = t(navEditMode ? "Done" : "Edit Menu");
   nav.setAttribute(
     "aria-label",
     currentUser
       ? navEditMode
-        ? "Menu editor. Drag pages to reorder or nest them."
-        : "Main navigation"
-      : "Main navigation"
+        ? t("Menu editor. Drag pages to reorder or nest them.")
+          : t("Main navigation")
+        : t("Main navigation")
   );
 
   navigation.forEach((section) => {
@@ -1285,13 +1855,13 @@ function buildNav() {
     const heading = document.createElement("div");
     heading.className = "nav-section-heading";
     heading.dataset.navSectionHandle = section.id;
-    heading.title = currentUser ? "Press and hold, then drag to reorder this section" : "";
+    heading.title = currentUser ? t("Press and hold, then drag to reorder this section") : "";
     const label = navEditMode
       ? makeMenuRenameInput(section.label, "section", section.id)
       : document.createElement("p");
     if (!navEditMode) {
       label.className = "nav-section-label";
-      label.textContent = section.label;
+      label.textContent = t(section.label);
     } else {
       label.classList.add("nav-section-label");
     }
@@ -1303,7 +1873,7 @@ function buildNav() {
       add.className = "nav-node-add nav-section-add";
       add.dataset.menuAdd = "";
       add.dataset.section = section.id;
-      add.setAttribute("aria-label", `Add to ${section.label}`);
+      add.setAttribute("aria-label", `${t("Add to")} ${t(section.label)}`);
       add.textContent = "+";
       heading.appendChild(add);
     }
@@ -1322,7 +1892,7 @@ function buildNav() {
     addNode.type = "button";
     addNode.className = "nav-add-page";
     addNode.dataset.addRootMenuNode = "";
-    addNode.textContent = "+ Add to menu";
+    addNode.textContent = t("+ Add to menu");
     nav.appendChild(addNode);
   }
 }
@@ -1843,17 +2413,24 @@ window.addEventListener("pagehide", () => flushUsageTime(true));
 
 async function refreshPublicData() {
   try {
-    const [channels, data] = await Promise.all([
+    const [channels, data, bars] = await Promise.all([
       apiRequest("/shorts"),
       apiRequest("/site"),
+      apiRequest("/collection-bars"),
     ]);
     sharedChannels = channels;
     siteData = data;
+    collectionBars = bars;
     navigation = data.navigation;
     sharedLoadError = "";
     currentProfile = currentUser ? await apiRequest("/profile") : null;
     if (currentUser) {
+      if (["en", "ru", "it", "es"].includes(currentProfile?.settings?.language)) {
+        currentLanguage = currentProfile.settings.language;
+        setLanguage(currentLanguage);
+      }
       if (currentProfile?.theme) applyTheme(currentProfile.theme);
+      applyUserPreferences();
       const [statsResult, toolsResult] = await Promise.allSettled([
         apiRequest("/usage"),
         apiRequest("/home-tools"),
@@ -1871,6 +2448,7 @@ async function refreshPublicData() {
     } else {
       usageStats = null;
       homeToolIds = [];
+      applyUserPreferences();
       homeToolEditMode = false;
       navEditMode = false;
     }
@@ -1992,11 +2570,11 @@ const saveBtn = document.getElementById("saveBtn");
 function renderChipGroups() {
   document.getElementById("levelGroup").innerHTML = LEVELS.map(
     (l) =>
-      `<button type="button" class="chip level-chip ${l.id === selectedLevel ? "selected" : ""}" data-level="${l.id}" style="--chip-color:${l.color}">${l.label}</button>`
+      `<button type="button" class="chip level-chip ${l.id === selectedLevel ? "selected" : ""}" data-level="${l.id}" style="--chip-color:${l.color}">${t(l.label)}</button>`
   ).join("");
 
   document.getElementById("tagGroup").innerHTML = siteData.tags.map(
-    (tag) => `<button type="button" class="chip ${selectedTags.has(tag.name) ? "selected" : ""}" data-tag="${escapeHtml(tag.name)}">${escapeHtml(tag.name)}</button>`
+    (tag) => `<button type="button" class="chip ${selectedTags.has(tag.name) ? "selected" : ""}" data-tag="${escapeHtml(tag.name)}" style="--tag-color:${escapeHtml(tag.color || "#7aa2f7")}">${escapeHtml(tag.name)}</button>`
   ).join("");
 }
 
@@ -2036,9 +2614,9 @@ let authMode = "login";
 
 function updateAuthMode() {
   const registering = authMode === "register";
-  authTitle.textContent = registering ? "Create account" : "Sign in";
-  authSubmit.textContent = registering ? "Create account" : "Sign in";
-  authModeButton.textContent = registering ? "I already have an account" : "Create account";
+  authTitle.textContent = t(registering ? "Create account" : "Sign in");
+  authSubmit.textContent = t(registering ? "Create account" : "Sign in");
+  authModeButton.textContent = t(registering ? "I already have an account" : "Create account");
   setupCodeField.hidden = !registering;
   authForm.elements.setupCode.required = registering;
   authForm.elements.password.autocomplete = registering ? "new-password" : "current-password";
@@ -2237,7 +2815,7 @@ channelForm.addEventListener("submit", async (event) => {
     });
     sharedChannels.unshift(savedChannel);
     closeChannelModal();
-    renderPage();
+    await refreshPublicData();
   } catch (error) {
     showFormError(error.message);
   } finally {
