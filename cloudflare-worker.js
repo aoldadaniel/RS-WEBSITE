@@ -1,5 +1,6 @@
 const ALLOWED_ORIGINS = new Set([
   "https://aoldadaniel.github.io",
+  "https://dani0wl.github.io",
   "http://localhost:8000",
   "http://127.0.0.1:8000",
   "null",
